@@ -289,6 +289,14 @@ type RolePermission struct {
 	Permission string
 }
 
+type TelegramGooglePending struct {
+	UserID          uuid.UUID
+	ConfirmationID  uuid.UUID
+	Email           string
+	RefreshTokenEnc []byte
+	ExpiresAt       time.Time
+}
+
 type TelegramLink struct {
 	ID             uuid.UUID
 	TelegramUserID int64
@@ -309,6 +317,18 @@ type TelegramLinkCode struct {
 type TelegramState struct {
 	ID            bool
 	UpdatesOffset int64
+}
+
+type TelegramUpdateReceipt struct {
+	UpdateID  int64
+	StartedAt time.Time
+}
+
+type TelegramWidgetMessage struct {
+	ChatID    int64
+	MessageID int64
+	LinkID    uuid.UUID
+	Kind      string
 }
 
 type User struct {

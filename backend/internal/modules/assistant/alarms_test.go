@@ -101,7 +101,7 @@ func (s *fakeSender) SendWidget(context.Context, int64, string, string, string, 
 	return 1, nil
 }
 func (s *fakeSender) EditMessageWidgetData(context.Context, int64, int64, string) error { return nil }
-func (s *fakeSender) AnswerWidgetQuery(context.Context, string, string) error           { return nil }
+func (s *fakeSender) SendWebApp(context.Context, int64, string) error                   { return nil }
 
 func TestSetAlarmRequiresLink(t *testing.T) {
 	repo := &alarmRepo{}
@@ -164,3 +164,5 @@ func TestTickReenqueuesDue(t *testing.T) {
 		t.Fatalf("tick: %v %v calls=%d", res, err, jobsFake.calls)
 	}
 }
+
+func (r *alarmRepo) CleanupTelegram(context.Context) error { return nil }

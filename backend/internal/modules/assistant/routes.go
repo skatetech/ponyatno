@@ -19,6 +19,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(middleware.RequirePermission(PermRead)).Get("/status", httpx.H(h.status))
 		r.With(middleware.RequirePermission(PermWrite)).Post("/link", httpx.H(h.link))
 		r.With(middleware.RequirePermission(PermWrite)).Get("/google/auth-url", httpx.H(h.googleAuthURL))
+		r.With(middleware.RequirePermission(PermWrite)).Get("/google/telegram-auth-url", httpx.H(h.telegramGoogleStart))
 		r.With(middleware.RequirePermission(PermReadAny)).Get("/admin/users", httpx.H(h.adminUsers))
 		r.With(middleware.RequirePermission(PermReadAny)).Get("/admin/stats", httpx.H(h.adminStats))
 		r.Route("/lists", func(r chi.Router) {

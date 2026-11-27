@@ -183,3 +183,89 @@ func TestAlarmsRepository(t *testing.T) {
 		t.Fatalf("reminder after sent must still conflict (no spam): %d %v", n2, err)
 	}
 }
+
+func TestTelegramWidgetBelongsToLink(t *testing.T) {
+	repo := assistant.NewRepository(pool)
+	owner := newUser(t)
+	tgID := time.Now().UnixNano()
+	link, err := repo.CreateLink(ctx, tgID, tgID, owner.ID, "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SaveWidgetMessage(ctx, tgID, 10, link.ID, assistant.ListShopping); err != nil {
+		t.Fatal(err)
+	}
+	kind, err := repo.WidgetKind(ctx, tgID, 10, link.ID)
+	if err != nil || kind != assistant.ListShopping {
+		t.Fatalf("kind = %q, err = %v", kind, err)
+	}
+	if _, err := repo.WidgetKind(ctx, tgID, 10, uuid.New()); !apperr.Is(err, "not_found") {
+		t.Fatalf("foreign link: %v", err)
+	}
+	if err := repo.DeleteLink(ctx, tgID); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := repo.CreateLink(ctx, tgID, tgID, owner.ID, "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.WidgetKind(ctx, tgID, 10, replacement.ID); !apperr.Is(err, "not_found") {
+		t.Fatalf("relinked account could access old widget: %v", err)
+	}
+}
+
+func TestTelegramGoogleConfirmationIsBoundToOwnerAndVersion(t *testing.T) {
+	repo := assistant.NewRepository(pool)
+	user, other := newUser(t), newUser(t)
+	if err := repo.SavePendingTelegramGoogle(ctx, user.ID, "first@example.com", []byte("encrypted1"), time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	_, first, err := repo.PendingTelegramGoogle(ctx, user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SavePendingTelegramGoogle(ctx, user.ID, "next@example.com", []byte("encrypted2"), time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	_, latest, err := repo.PendingTelegramGoogle(ctx, user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ConfirmTelegramGoogle(ctx, user.ID, first, "", "", ""); !apperr.Is(err, "not_found") {
+		t.Fatalf("old confirmation: %v", err)
+	}
+	if err := repo.ConfirmTelegramGoogle(ctx, other.ID, latest, "", "", ""); !apperr.Is(err, "not_found") {
+		t.Fatalf("other user confirmation: %v", err)
+	}
+	if err := repo.ConfirmTelegramGoogle(ctx, user.ID, latest, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	account, err := repo.GetAccount(ctx, user.ID)
+	if err != nil || account.Email != "next@example.com" {
+		t.Fatalf("stored email = %q, err = %v", account.Email, err)
+	}
+	if err := repo.ConfirmTelegramGoogle(ctx, user.ID, latest, "", "", ""); !apperr.Is(err, "not_found") {
+		t.Fatalf("duplicate confirmation: %v", err)
+	}
+}
+
+func TestTelegramListCreateIsAtomicAndIdempotent(t *testing.T) {
+	repo := assistant.NewRepository(pool)
+	owner := newUser(t)
+	updateID := time.Now().UnixNano()
+	if _, _, err := repo.CreateItemForTelegramUpdate(ctx, updateID, owner.ID, "invalid", "молоко"); err == nil {
+		t.Fatal("invalid item unexpectedly created")
+	}
+	_, created, err := repo.CreateItemForTelegramUpdate(ctx, updateID, owner.ID, assistant.ListShopping, "молоко")
+	if err != nil || !created {
+		t.Fatalf("retry after rollback: created=%v, err=%v", created, err)
+	}
+	_, created, err = repo.CreateItemForTelegramUpdate(ctx, updateID, owner.ID, assistant.ListShopping, "молоко")
+	if err != nil || created {
+		t.Fatalf("duplicate: created=%v, err=%v", created, err)
+	}
+	items, err := repo.ListItems(ctx, owner.ID, assistant.ListShopping, true)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("items=%v, err=%v", items, err)
+	}
+}

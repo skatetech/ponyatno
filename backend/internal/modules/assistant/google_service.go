@@ -2,6 +2,9 @@ package assistant
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"sort"
@@ -23,14 +26,31 @@ func (s *Service) SetGoogle(g *Google, tokenKey string) { s.google, s.tokenKey =
 func (s *Service) WebURL() string { return s.webURL }
 
 func (s *Service) GoogleAuthURL(ctx context.Context, p *reqctx.Principal) (string, error) {
+	return s.googleAuthURL(ctx, p, "")
+}
+
+func (s *Service) TelegramGoogleURL(ctx context.Context, p *reqctx.Principal) (string, error) {
+	return s.googleAuthURL(ctx, p, "tg-")
+}
+
+func (s *Service) googleAuthURL(ctx context.Context, p *reqctx.Principal, prefix string) (string, error) {
 	if s.google == nil || !s.google.Enabled() {
 		return "", apperr.Unavailable("google_not_configured", "GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET не заданы")
 	}
-	state := uuid.NewString()
+	state := prefix + uuid.NewString()
 	if _, err := s.repo.CreateState(ctx, state, p.UserID, time.Now().Add(10*time.Minute)); err != nil {
 		return "", err
 	}
+	if prefix != "" {
+		return strings.TrimRight(s.webURL, "/") + "/assistant?google_state=" + state, nil
+	}
 	return s.google.AuthURL(state), nil
+}
+
+func (s *Service) telegramGoogleBrowserKey(state string) string {
+	mac := hmac.New(sha256.New, []byte(s.tokenKey))
+	mac.Write([]byte("telegram-google-browser:" + state))
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // GoogleCallback exchanges the OAuth code and stores the encrypted refresh token.
@@ -52,6 +72,12 @@ func (s *Service) GoogleCallback(ctx context.Context, code, state string) error 
 	}
 	access := tok.AccessToken
 	email := s.google.userinfoEmail(ctx, access)
+	if strings.HasPrefix(state, "tg-") {
+		if email == "" {
+			return apperr.BadRequest("Не удалось определить адрес Google")
+		}
+		return s.repo.SavePendingTelegramGoogle(ctx, st.UserID, email, enc, time.Now().Add(10*time.Minute))
+	}
 	scopes := strings.Join(googleScopes, " ")
 	if _, err := s.repo.UpsertAccount(ctx, st.UserID, email, enc, scopes, s.google.cfg.WorkCalendarID, s.google.cfg.FamilyCalendarID); err != nil {
 		return err
@@ -62,9 +88,12 @@ func (s *Service) GoogleCallback(ctx context.Context, code, state string) error 
 }
 
 func (s *Service) accountToken(ctx context.Context, userID uuid.UUID) (string, sqlcgen.GoogleAccount, error) {
+	if s.google == nil || !s.google.Enabled() {
+		return "", sqlcgen.GoogleAccount{}, apperr.Unavailable("google_not_configured", "Интеграция Google не настроена")
+	}
 	acc, err := s.repo.GetAccount(ctx, userID)
 	if err != nil {
-		return "", sqlcgen.GoogleAccount{}, apperr.BadRequest("сначала подключите Google в веб-интерфейсе ассистента")
+		return "", sqlcgen.GoogleAccount{}, apperr.BadRequest("подключите Google в настройках ассистента")
 	}
 	refresh, err := decryptToken(s.tokenKey, acc.RefreshTokenEnc)
 	if err != nil {
@@ -111,7 +140,8 @@ func dayBounds(now time.Time, loc *time.Location, rangeStr string) (time.Time, t
 
 type labeledEvent struct {
 	CalEvent
-	label string
+	label    string
+	calendar string
 }
 
 // listEvents merges events from the selected calendars, sorted by time.
@@ -147,7 +177,7 @@ func (s *Service) listEvents(ctx context.Context, p *reqctx.Principal, rangeStr,
 			return nil, err
 		}
 		for _, e := range events {
-			all = append(all, labeledEvent{CalEvent: e, label: label})
+			all = append(all, labeledEvent{CalEvent: e, label: label, calendar: w})
 		}
 	}
 	sort.SliceStable(all, func(i, j int) bool { return all[i].Start.Before(all[j].Start) })
@@ -278,4 +308,51 @@ func (s *Service) UnreadMailText(ctx context.Context, p *reqctx.Principal, max i
 		fmt.Fprintf(&b, "• От: %s | Тема: %s | %s\n  %s\n", m.From, m.Subject, m.Date, m.Snippet)
 	}
 	return b.String(), nil
+}
+
+func (s *Service) TelegramCalendarAction(ctx context.Context, link sqlcgen.TelegramLink, action, input string) (string, error) {
+	ctx, p, err := s.principalFor(ctx, link)
+	if err != nil {
+		return "", err
+	}
+	if !p.Can(PermWrite) {
+		return "", apperr.New(http.StatusForbidden, "forbidden", "Нет права изменять календарь")
+	}
+	fields := strings.Split(input, "|")
+	for i := range fields {
+		fields[i] = strings.TrimSpace(fields[i])
+	}
+	if action == "/cancelevent" {
+		if len(fields) == 3 && fields[1] != "" && strings.EqualFold(fields[2], "да") {
+			return s.CancelEventText(ctx, p, fields[0], fields[1])
+		}
+		return "", apperr.BadRequest("Для подтверждения отправьте /cancelevent календарь | код события | да")
+	}
+	if len(fields) < 3 || len(fields) > 4 || fields[1] == "" {
+		return "", apperr.BadRequest("Формат: " + action + " work или family | название или код события | ГГГГ-ММ-ДД ЧЧ:ММ | конец (необязательно)")
+	}
+	end := ""
+	if len(fields) == 4 {
+		end = fields[3]
+	}
+	switch action {
+	case "/newevent":
+		return s.CreateEventText(ctx, p, fields[0], fields[1], fields[2], end)
+	case "/moveevent":
+		return s.RescheduleEventText(ctx, p, fields[0], fields[1], fields[2], end)
+	default:
+		return "", apperr.BadRequest("Неизвестное действие")
+	}
+}
+
+func (s *Service) confirmTelegramGoogle(ctx context.Context, p *reqctx.Principal, confirmationID uuid.UUID) error {
+	if s.google == nil || !s.google.Enabled() {
+		return apperr.Unavailable("google_not_configured", "Интеграция Google не настроена")
+	}
+	err := s.repo.ConfirmTelegramGoogle(ctx, p.UserID, confirmationID, strings.Join(googleScopes, " "), s.google.cfg.WorkCalendarID, s.google.cfg.FamilyCalendarID)
+	if err != nil {
+		return err
+	}
+	s.audit.Record(ctx, audit.Event{Action: "assistant.google.connect", ResourceType: "google_account", ResourceID: p.UserID.String()})
+	return nil
 }

@@ -82,6 +82,49 @@ paths:
         "200": { $ref: "#/components/responses/Token" }
         "401": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
+  /api/v1/auth/telegram/mini-app:
+    post:
+      tags: [auth]
+      security: []
+      summary: Exchange signed Telegram Mini App initData for a session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TelegramMiniAppInit' }
+      responses:
+        '200':
+          description: Signed in
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TokenResponse' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+  /api/v1/auth/telegram/mini-app/refresh:
+    post:
+      tags: [auth]
+      security: []
+      summary: Rotate the Mini App refresh cookie for the signed Telegram user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TelegramMiniAppInit' }
+      responses:
+        '200':
+          description: Refreshed session
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TokenResponse' }
+        '401': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /api/v1/auth/telegram/mini-app/logout:
+    post:
+      tags: [auth]
+      security: []
+      summary: Revoke the Mini App refresh cookie
+      responses:
+        '204': { description: Signed out }
   /api/v1/auth/telegram/config:
     get:
       tags: [auth]
@@ -343,6 +386,7 @@ paths:
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/AssistantStatus" } } } }
         "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /api/v1/assistant/google/auth-url:
     get:
       tags: [assistant]
@@ -350,15 +394,25 @@ paths:
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/GoogleAuthURL" } } } }
         "503": { $ref: "#/components/responses/Error" }
+  /api/v1/assistant/google/telegram-auth-url:
+    get:
+      tags: [assistant]
+      summary: Start Google OAuth in a browser signed in as the owner of the Telegram connection
+      parameters:
+        - { name: state, in: query, required: true, schema: { type: string } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/GoogleAuthURL" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
   /api/v1/assistant/google/callback:
     get:
       tags: [assistant]
-      summary: Google OAuth callback (public; redirects to the SPA)
+      summary: Google OAuth callback returns the user to the SPA or to the Telegram bot
       parameters:
         - { name: code, in: query, schema: { type: string } }
         - { name: state, in: query, schema: { type: string } }
       responses:
-        "302": { description: Redirect to SPA }
+        "302": { description: Redirect to the SPA or Telegram }
   /api/v1/assistant/lists/{list}:
     parameters:
       - { name: list, in: path, required: true, schema: { type: string, enum: [shopping, todo] } }
@@ -985,6 +1039,12 @@ components:
       required: [url]
       properties:
         url: { type: string }
+    TelegramMiniAppInit:
+      type: object
+      required: [init_data]
+      properties:
+        init_data: { type: string, maxLength: 8192 }
+
     TelegramLoginData:
       type: object
       required: [id, auth_date, hash]

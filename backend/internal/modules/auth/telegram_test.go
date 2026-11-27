@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 	"testing"
@@ -62,5 +63,32 @@ func TestVerifyTelegramLogin(t *testing.T) {
 	}
 	if err := VerifyTelegramLogin(d, ""); err == nil {
 		t.Fatal("empty bot token must fail")
+	}
+}
+
+func TestVerifyTelegramMiniApp(t *testing.T) {
+	const token = "123:fake"
+	now := time.Unix(1760000000, 0)
+	signed := func(when time.Time) string {
+		data := url.Values{
+			"auth_date": {fmt.Sprint(when.Unix())},
+			"query_id":  {"query"},
+			"user":      {`{"id":42,"first_name":"Анна"}`},
+		}
+		key := hmac.New(sha256.New, []byte("WebAppData"))
+		key.Write([]byte(token))
+		mac := hmac.New(sha256.New, key.Sum(nil))
+		_, _ = fmt.Fprintf(mac, "auth_date=%d\nquery_id=query\nuser=%s", when.Unix(), data.Get("user"))
+		data.Set("hash", hex.EncodeToString(mac.Sum(nil)))
+		return data.Encode()
+	}
+	valid := signed(now)
+	if data, err := VerifyTelegramMiniApp(valid, token, now); err != nil || data.ID != 42 {
+		t.Fatalf("valid initData failed: %+v, %v", data, err)
+	}
+	for _, raw := range []string{signed(now.Add(-time.Hour)), signed(now.Add(time.Hour)), valid + "&query_id=forged", strings.Replace(valid, "42", "43", 1)} {
+		if _, err := VerifyTelegramMiniApp(raw, token, now); err == nil {
+			t.Fatal("invalid initData accepted")
+		}
 	}
 }

@@ -229,6 +229,10 @@ func (s *Service) Login(ctx context.Context, req LoginRequest) (*Session, error)
 // Refresh rotates the refresh token. Presenting an already used token means it
 // was stolen or replayed: the whole token family is revoked.
 func (s *Service) Refresh(ctx context.Context, plain string) (*Session, error) {
+	return s.refreshForUser(ctx, plain, nil)
+}
+
+func (s *Service) refreshForUser(ctx context.Context, plain string, userID *uuid.UUID) (*Session, error) {
 	if plain == "" {
 		return nil, errInvalidRefresh
 	}
@@ -239,7 +243,7 @@ func (s *Service) Refresh(ctx context.Context, plain string) (*Session, error) {
 		}
 		return nil, err
 	}
-	if rt.RevokedAt != nil || s.now().After(rt.ExpiresAt) {
+	if rt.RevokedAt != nil || s.now().After(rt.ExpiresAt) || (userID != nil && rt.UserID != *userID) {
 		return nil, errInvalidRefresh
 	}
 	reuse := func() error {

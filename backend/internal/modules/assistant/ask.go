@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -32,7 +33,7 @@ type Sender interface {
 	SendMessage(ctx context.Context, chatID int64, text string) error
 	SendWidget(ctx context.Context, chatID int64, html, caption, chatData string, allowQueries bool) (int64, error)
 	EditMessageWidgetData(ctx context.Context, chatID, messageID int64, chatData string) error
-	AnswerWidgetQuery(ctx context.Context, queryID, data string) error
+	SendWebApp(ctx context.Context, chatID int64, target string) error
 }
 
 // CreateLinkCode issues a short-lived code the user follows into the web SPA to
@@ -47,13 +48,7 @@ func (s *Service) CreateLinkCode(ctx context.Context, telegramUserID, chatID int
 
 // LinkByCode consumes a code and binds the Telegram user to the app user.
 func (s *Service) LinkByCode(ctx context.Context, code string, userID uuid.UUID) (sqlcgen.TelegramLink, error) {
-	c, err := s.repo.ConsumeCode(ctx, code)
-	if err != nil {
-		return sqlcgen.TelegramLink{}, apperr.BadRequest("код привязки недействителен или истёк")
-	}
-	_ = s.repo.DeleteLink(ctx, c.TelegramUserID)
-	_ = s.repo.DeleteLinkByUser(ctx, userID) // one link per app user
-	link, err := s.repo.CreateLink(ctx, c.TelegramUserID, c.ChatID, userID, s.tz)
+	link, err := s.repo.BindTelegramByCode(ctx, code, userID, s.tz)
 	if err != nil {
 		return sqlcgen.TelegramLink{}, err
 	}
@@ -103,15 +98,20 @@ func (s *Service) MailText(ctx context.Context, link sqlcgen.TelegramLink) (stri
 	return s.UnreadMailText(ctx, p, 5, "")
 }
 
-// Ask runs the agent headlessly for a linked Telegram user and returns the
-// final answer text. The conversation is persisted per Telegram user.
-func (s *Service) Ask(ctx context.Context, link sqlcgen.TelegramLink, text string) (string, error) {
+type TelegramReply struct {
+	Text   string
+	Widget string
+}
+
+// Ask runs the agent for a linked Telegram user and returns the final answer
+// and, when a successful tool call has a matching screen, a companion widget.
+func (s *Service) Ask(ctx context.Context, link sqlcgen.TelegramLink, text string) (TelegramReply, error) {
 	if s.agent == nil || s.perms == nil {
-		return "", apperr.Unavailable("assistant_not_configured", "агент не настроен")
+		return TelegramReply{}, apperr.Unavailable("assistant_not_configured", "агент не настроен")
 	}
 	perms, err := s.perms.Effective(ctx, link.UserID)
 	if err != nil {
-		return "", err
+		return TelegramReply{}, err
 	}
 	p := &reqctx.Principal{UserID: link.UserID, Perms: perms}
 	ctx = reqctx.WithPrincipal(ctx, p)
@@ -123,23 +123,60 @@ func (s *Service) Ask(ctx context.Context, link sqlcgen.TelegramLink, text strin
 	}
 	ex, err := s.agent.Chat(ctx, p, req)
 	if err != nil {
-		return "", err
+		return TelegramReply{}, err
 	}
 	if link.ConversationID == nil {
 		_ = s.repo.SetConversation(ctx, link.TelegramUserID, ex.ConversationID)
 	}
 	resp, err := s.agent.Wait(ctx, p, ex.ID)
 	if err != nil {
-		return "", err
+		return TelegramReply{}, err
 	}
 	if resp.Execution.Status == agent.StatusWaitingForApproval {
-		return "Это действие требует подтверждения. Откройте веб-интерфейс ассистента.", nil
+		return TelegramReply{Text: "Это действие требует подтверждения. Откройте приложение через /app."}, nil
 	}
 	if resp.Message != nil && resp.Message.Content != "" {
-		return resp.Message.Content, nil
+		return TelegramReply{Text: resp.Message.Content, Widget: widgetForTools(resp.ToolCalls)}, nil
 	}
 	if resp.Execution.Error != "" {
-		return "", apperr.Internal(fmt.Errorf("agent: %s", resp.Execution.Error))
+		return TelegramReply{}, apperr.Internal(fmt.Errorf("agent: %s", resp.Execution.Error))
 	}
-	return "Не удалось получить ответ. Попробуйте ещё раз.", nil
+	return TelegramReply{Text: "Не удалось получить ответ. Попробуйте ещё раз."}, nil
+}
+
+func widgetForTools(calls []agent.ToolTrace) string {
+	for i := len(calls) - 1; i >= 0; i-- {
+		call := calls[i]
+		if !call.Done || call.IsError {
+			continue
+		}
+		switch call.Name {
+		case "list_show", "list_add":
+			var args struct {
+				List string `json:"list"`
+			}
+			if json.Unmarshal(call.Arguments, &args) == nil && lists[args.List] {
+				return args.List
+			}
+		case "calendar_list_events":
+			var args struct {
+				Range    string `json:"range"`
+				Calendar string `json:"calendar"`
+			}
+			if json.Unmarshal(call.Arguments, &args) == nil && (args.Range == "" || args.Range == "today") &&
+				(args.Calendar == "" || args.Calendar == "both") {
+				return widgetEvents
+			}
+		case "gmail_unread":
+			var args struct {
+				Query string `json:"query"`
+			}
+			if json.Unmarshal(call.Arguments, &args) == nil && args.Query == "" {
+				return widgetMail
+			}
+		case "set_alarm", "cancel_alarm":
+			return widgetAlarms
+		}
+	}
+	return ""
 }

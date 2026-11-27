@@ -80,7 +80,7 @@ func setupHandler(t *testing.T, repo *fakeRepo, answer string) (*MessageHandler,
 func TestStartCreatesLink(t *testing.T) {
 	repo := &fakeRepo{}
 	h, sent := setupHandler(t, repo, "")
-	h.Handle(context.Background(), Update{UpdateID: 1, Message: &Message{Text: "/start", From: &User{ID: 100}, Chat: Chat{ID: 100}}})
+	_ = h.Handle(context.Background(), Update{UpdateID: 1, Message: &Message{Text: "/start", From: &User{ID: 100}, Chat: Chat{ID: 100}}})
 	if repo.code == "" {
 		t.Fatal("expected a link code to be created")
 	}
@@ -92,7 +92,7 @@ func TestStartCreatesLink(t *testing.T) {
 func TestTextAsksAgent(t *testing.T) {
 	repo := &fakeRepo{link: &sqlcgen.TelegramLink{TelegramUserID: 100, ChatID: 100, UserID: uuid.New()}}
 	h, sent := setupHandler(t, repo, "Сегодня два события.")
-	h.Handle(context.Background(), Update{UpdateID: 1, Message: &Message{Text: "какие планы?", From: &User{ID: 100}, Chat: Chat{ID: 100}}})
+	_ = h.Handle(context.Background(), Update{UpdateID: 1, Message: &Message{Text: "какие планы?", From: &User{ID: 100}, Chat: Chat{ID: 100}}})
 	if len(*sent) == 0 || (*sent)[len(*sent)-1] != "Сегодня два события." {
 		t.Fatalf("agent answer not sent: %v", *sent)
 	}
@@ -101,7 +101,7 @@ func TestTextAsksAgent(t *testing.T) {
 func TestTextWithoutLink(t *testing.T) {
 	repo := &fakeRepo{}
 	h, sent := setupHandler(t, repo, "x")
-	h.Handle(context.Background(), Update{UpdateID: 1, Message: &Message{Text: "привет", From: &User{ID: 100}, Chat: Chat{ID: 100}}})
+	_ = h.Handle(context.Background(), Update{UpdateID: 1, Message: &Message{Text: "привет", From: &User{ID: 100}, Chat: Chat{ID: 100}}})
 	if len(*sent) != 1 || !strings.Contains((*sent)[0], "/start") {
 		t.Fatalf("expected link prompt: %v", *sent)
 	}
@@ -110,7 +110,7 @@ func TestTextWithoutLink(t *testing.T) {
 func TestHelp(t *testing.T) {
 	repo := &fakeRepo{}
 	h, sent := setupHandler(t, repo, "")
-	h.Handle(context.Background(), Update{UpdateID: 1, Message: &Message{Text: "/help", From: &User{ID: 100}, Chat: Chat{ID: 100}}})
+	_ = h.Handle(context.Background(), Update{UpdateID: 1, Message: &Message{Text: "/help", From: &User{ID: 100}, Chat: Chat{ID: 100}}})
 	if len(*sent) != 1 || !strings.Contains((*sent)[0], "личный ассистент") {
 		t.Fatalf("help reply: %v", *sent)
 	}
@@ -119,7 +119,7 @@ func TestHelp(t *testing.T) {
 func TestGroupChatIgnored(t *testing.T) {
 	repo := &fakeRepo{link: &sqlcgen.TelegramLink{TelegramUserID: 100, ChatID: 100, UserID: uuid.New()}}
 	h, sent := setupHandler(t, repo, "секретные данные")
-	h.Handle(context.Background(), Update{UpdateID: 1, Message: &Message{Text: "какие планы?", From: &User{ID: 100}, Chat: Chat{ID: -100, Type: "group"}}})
+	_ = h.Handle(context.Background(), Update{UpdateID: 1, Message: &Message{Text: "какие планы?", From: &User{ID: 100}, Chat: Chat{ID: -100, Type: "group"}}})
 	if len(*sent) != 0 {
 		t.Fatalf("personal data must not be posted to groups: %v", *sent)
 	}

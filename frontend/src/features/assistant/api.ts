@@ -25,8 +25,10 @@ export function useLinkTelegram() {
 
 export function useGoogleConnect() {
   return useMutation({
-    mutationFn: async () => {
-      const { url } = await api<GoogleAuthURL>('/assistant/google/auth-url')
+    mutationFn: async (telegramState?: string) => {
+      const { url } = telegramState
+        ? await api<GoogleAuthURL>('/assistant/google/telegram-auth-url', { query: { state: telegramState } })
+        : await api<GoogleAuthURL>('/assistant/google/auth-url')
       window.location.assign(url)
     },
   })

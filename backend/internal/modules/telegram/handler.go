@@ -5,8 +5,9 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"boilerplate/internal/modules/assistant"
-	"boilerplate/internal/platform/db/sqlcgen"
 	"boilerplate/internal/shared/apperr"
 )
 
@@ -15,7 +16,9 @@ const helpText = "Я личный ассистент. Спрашивайте о 
 	"• «Есть новые письма?»\n" +
 	"• «Что мне купить?» / «Добавь молоко в покупки»\n" +
 	"• «Поставь будильник на 7:00»\n\n" +
-	"Команды: /start — привязка аккаунта, /today — планы на день, /mail — непрочитанные письма, /help — эта справка."
+	"Команды: /start — меню, /list — покупки, /todo — дела, /today — календарь, /mail — почта, /alarms — будильники, /settings — настройки, /app — приложение.\n\n" +
+	"Ввод: /buy название, /task название, /alarm ЧЧ:ММ текст, /findmail запрос.\n" +
+	"Календарь: /newevent work | название | ГГГГ-ММ-ДД ЧЧ:ММ, /moveevent work | код | ГГГГ-ММ-ДД ЧЧ:ММ, /cancelevent work | код | да. Для семейного календаря используйте family."
 
 // MessageHandler routes Telegram updates to the assistant domain.
 type MessageHandler struct {
@@ -27,62 +30,57 @@ func NewMessageHandler(svc *assistant.Service, client *Client) *MessageHandler {
 	return &MessageHandler{svc: svc, client: client}
 }
 
-func (h *MessageHandler) Handle(ctx context.Context, u Update) {
-	if u.WidgetQuery != nil {
-		q := u.WidgetQuery
-		h.svc.HandleWidgetQuery(ctx, assistant.WidgetQuery{
-			ID: q.ID, FromID: q.From.ID, ChatID: q.Chat.ID, MessageID: q.MessageID, Data: q.Data,
-		})
-		return
-	}
+func (h *MessageHandler) Handle(ctx context.Context, u Update) error {
 	if u.Message == nil {
-		return
+		return nil
 	}
 	m := u.Message
 	// Personal data must never be posted to groups, and /start link codes must
 	// not be hijackable by other members: only private chats are served.
-	if m.Chat.Type != "" && m.Chat.Type != "private" {
-		return
+	if (m.Chat.Type != "" && m.Chat.Type != "private") || m.From == nil || m.From.ID != m.Chat.ID {
+		return nil
 	}
 	chatID := m.Chat.ID
 	tgID := m.SenderID()
 	text := strings.TrimSpace(m.Text)
 	switch command(text) {
 	case "/start":
+		if len(strings.Fields(text)) == 2 && strings.Fields(text)[1] == "google" {
+			h.widget(ctx, tgID, chatID, "settings")
+			return nil
+		}
 		h.start(ctx, tgID, chatID)
 	case "/help":
 		h.send(ctx, chatID, helpText)
-	case "/today":
-		h.widget(ctx, tgID, chatID, h.svc.SendEventsWidget)
-	case "/mail":
-		h.widget(ctx, tgID, chatID, h.svc.SendMailWidget)
-	case "/list":
-		h.widget(ctx, tgID, chatID, func(ctx context.Context, l sqlcgen.TelegramLink) error {
-			return h.svc.SendListWidget(ctx, l, "shopping")
-		})
-	case "/todo":
-		h.widget(ctx, tgID, chatID, func(ctx context.Context, l sqlcgen.TelegramLink) error { return h.svc.SendListWidget(ctx, l, "todo") })
-	case "/alarms":
-		h.widget(ctx, tgID, chatID, h.svc.SendAlarmsWidget)
+	case "/today", "/mail", "/list", "/todo", "/alarms", "/settings", "/summary":
+		screen := map[string]string{"/today": "events", "/mail": "mail", "/list": "shopping", "/todo": "todo", "/alarms": "alarms", "/settings": "settings", "/summary": "admin"}[command(text)]
+		h.widget(ctx, tgID, chatID, screen)
+	case "/app":
+		if err := h.client.SendWebApp(ctx, chatID, h.svc.WebURL()+"/mini-app/assistant"); err != nil {
+			h.send(ctx, chatID, "Приложение ассистента: "+h.svc.WebURL()+"/assistant")
+		}
+	case "/buy", "/task", "/rename", "/alarm", "/findmail", "/newevent", "/moveevent", "/cancelevent":
+		return h.commandAction(ctx, tgID, chatID, u.UpdateID, command(text), strings.TrimSpace(strings.TrimPrefix(text, strings.Fields(text)[0])))
 	default:
 		if m.Voice != nil {
 			h.voice(ctx, tgID, chatID, m.Voice)
-			return
+			return nil
 		}
 		if text != "" {
 			h.text(ctx, tgID, chatID, text)
 		}
 	}
+	return nil
 }
 
 // widget sends a widget for a linked user (deterministic, no LLM round-trip).
-func (h *MessageHandler) widget(ctx context.Context, tgID, chatID int64, fn func(context.Context, sqlcgen.TelegramLink) error) {
+func (h *MessageHandler) widget(ctx context.Context, tgID, chatID int64, screen string) {
 	link, err := h.svc.GetLink(ctx, tgID)
 	if err != nil {
 		h.send(ctx, chatID, "Сначала привяжите аккаунт: /start")
 		return
 	}
-	if err := fn(ctx, link); err != nil {
+	if err := h.svc.SendWidget(ctx, link, screen); err != nil {
 		h.send(ctx, chatID, "Ошибка: "+apperr.From(err).Message)
 	}
 }
@@ -106,7 +104,7 @@ func (h *MessageHandler) send(ctx context.Context, chatID int64, text string) {
 
 func (h *MessageHandler) start(ctx context.Context, tgID, chatID int64) {
 	if _, err := h.svc.GetLink(ctx, tgID); err == nil {
-		h.send(ctx, chatID, "С возвращением! Задавайте вопросы о планах, почте и списках. /help — справка.")
+		h.widget(ctx, tgID, chatID, "menu")
 		return
 	}
 	code, err := h.svc.CreateLinkCode(ctx, tgID, chatID)
@@ -114,7 +112,7 @@ func (h *MessageHandler) start(ctx context.Context, tgID, chatID int64) {
 		h.send(ctx, chatID, "Не удалось создать код привязки: "+apperr.From(err).Message)
 		return
 	}
-	h.send(ctx, chatID, "Привяжите аккаунт в веб-интерфейсе (код действует 15 минут):\n"+h.svc.LinkURL(code))
+	h.send(ctx, chatID, "Если у вас уже есть аккаунт, привяжите его по ссылке (код действует 15 минут):\n"+h.svc.LinkURL(code)+"\nНовый аккаунт можно создать через /app.")
 }
 
 func (h *MessageHandler) text(ctx context.Context, tgID, chatID int64, text string) {
@@ -129,7 +127,10 @@ func (h *MessageHandler) text(ctx context.Context, tgID, chatID int64, text stri
 		h.send(ctx, chatID, "Ошибка: "+apperr.From(err).Message)
 		return
 	}
-	h.send(ctx, chatID, answer)
+	h.send(ctx, chatID, answer.Text)
+	if answer.Widget != "" {
+		h.widget(ctx, tgID, chatID, answer.Widget)
+	}
 }
 
 func (h *MessageHandler) voice(ctx context.Context, tgID, chatID int64, v *Voice) {
@@ -163,5 +164,73 @@ func (h *MessageHandler) voice(ctx context.Context, tgID, chatID int64, v *Voice
 		h.send(ctx, chatID, "Ошибка: "+apperr.From(err).Message)
 		return
 	}
-	h.send(ctx, chatID, "🎤 Распознано: «"+text+"»\n\n"+answer)
+	h.send(ctx, chatID, "🎤 Распознано: «"+text+"»\n\n"+answer.Text)
+	if answer.Widget != "" {
+		h.widget(ctx, tgID, chatID, answer.Widget)
+	}
+}
+
+func (h *MessageHandler) commandAction(ctx context.Context, tgID, chatID, updateID int64, action, input string) error {
+	link, err := h.svc.GetLink(ctx, tgID)
+	if err != nil {
+		h.send(ctx, chatID, "Сначала привяжите аккаунт: /start")
+		return nil
+	}
+	switch action {
+	case "/buy", "/task":
+		list := assistant.ListShopping
+		if action == "/task" {
+			list = assistant.ListTodo
+		}
+		if input == "" {
+			h.send(ctx, chatID, "Введите название после "+action)
+			return nil
+		}
+		created, addErr := h.svc.AddTelegramItem(ctx, link, updateID, list, input)
+		if addErr == nil {
+			if created {
+				h.widget(ctx, tgID, chatID, list)
+			}
+			return nil
+		}
+		if apperr.From(addErr).Status >= 500 {
+			return addErr
+		}
+		err = addErr
+	case "/rename":
+		idText, title, _ := strings.Cut(input, " ")
+		id, parseErr := uuid.Parse(idText)
+		if parseErr != nil || strings.TrimSpace(title) == "" {
+			h.send(ctx, chatID, "Формат: /rename ID новое название")
+			return nil
+		}
+		err = h.svc.RenameTelegramItem(ctx, link, id, title)
+		if err == nil {
+			h.send(ctx, chatID, "Название обновлено.")
+			return nil
+		}
+	case "/alarm":
+		when, message, _ := strings.Cut(input, " ")
+		err = h.svc.AddTelegramAlarm(ctx, link, when, strings.TrimSpace(message))
+		if err == nil {
+			h.widget(ctx, tgID, chatID, "alarms")
+			return nil
+		}
+	case "/newevent", "/moveevent", "/cancelevent":
+		var result string
+		result, err = h.svc.TelegramCalendarAction(ctx, link, action, input)
+		if err == nil {
+			h.send(ctx, chatID, result)
+			return nil
+		}
+	case "/findmail":
+		var result string
+		result, err = h.svc.SearchTelegramMail(ctx, link, input)
+		if err == nil {
+			h.send(ctx, chatID, result)
+			return nil
+		}
+	}
+	h.send(ctx, chatID, "Ошибка: "+apperr.From(err).Message)
+	return nil
 }

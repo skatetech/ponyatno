@@ -122,3 +122,41 @@ SELECT
     (SELECT count(*) FROM alarms WHERE status = 'scheduled') AS alarms_scheduled,
     (SELECT count(*) FROM llm_traces) AS traces_total,
     (SELECT COALESCE(sum(cost_usd), 0) FROM llm_traces)::double precision AS cost_usd_total;
+
+-- name: SaveTelegramWidgetMessage :exec
+INSERT INTO telegram_widget_messages (chat_id, message_id, link_id, kind)
+VALUES ($1, $2, $3, $4);
+
+-- name: GetTelegramWidgetKind :one
+SELECT kind FROM telegram_widget_messages
+WHERE chat_id = $1 AND message_id = $2 AND link_id = $3;
+
+-- name: LockTelegramLinkOwner :one
+SELECT id FROM users WHERE id = $1 FOR UPDATE;
+
+-- name: GetPendingOAuthState :one
+SELECT state FROM google_oauth_states WHERE state = $1 AND user_id = $2 AND expires_at > now();
+
+-- name: SavePendingTelegramGoogle :exec
+INSERT INTO telegram_google_pending (user_id, email, refresh_token_enc, expires_at)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (user_id) DO UPDATE SET email = EXCLUDED.email,
+    refresh_token_enc = EXCLUDED.refresh_token_enc, expires_at = EXCLUDED.expires_at,
+    confirmation_id = gen_random_uuid();
+
+-- name: PendingTelegramGoogle :one
+SELECT email, confirmation_id FROM telegram_google_pending WHERE user_id = $1 AND expires_at > now();
+
+-- name: TakePendingTelegramGoogle :one
+DELETE FROM telegram_google_pending
+WHERE user_id = $1 AND confirmation_id = $2 AND expires_at > now() RETURNING *;
+
+-- name: DeleteExpiredTelegramGoogle :exec
+DELETE FROM telegram_google_pending WHERE expires_at <= now();
+
+
+-- name: ClaimTelegramUpdate :execrows
+INSERT INTO telegram_update_receipts (update_id) VALUES ($1) ON CONFLICT DO NOTHING;
+
+-- name: DeleteOldTelegramUpdateReceipts :exec
+DELETE FROM telegram_update_receipts WHERE started_at < now() - interval '2 days';

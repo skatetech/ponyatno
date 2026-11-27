@@ -15,9 +15,9 @@ type Store interface {
 	SetOffset(ctx context.Context, offset int64) error
 }
 
-// Handler processes one update (implemented by the assistant-backed handler).
-type Handler interface {
-	Handle(ctx context.Context, u Update)
+// UpdateAcceptor accepts an update before its Telegram offset is advanced.
+type UpdateAcceptor interface {
+	Accept(ctx context.Context, u Update) error
 }
 
 // Poller is the single-instance long-polling consumer. A distributed lock with
@@ -26,11 +26,11 @@ type Handler interface {
 type Poller struct {
 	client  *Client
 	store   Store
-	handler Handler
+	handler UpdateAcceptor
 	locker  lock.Locker
 }
 
-func NewPoller(client *Client, store Store, handler Handler, locker lock.Locker) *Poller {
+func NewPoller(client *Client, store Store, handler UpdateAcceptor, locker lock.Locker) *Poller {
 	return &Poller{client: client, store: store, handler: handler, locker: locker}
 }
 
@@ -50,7 +50,9 @@ func (p *Poller) Run(ctx context.Context) {
 			}
 			var maxID int64
 			for _, u := range updates {
-				p.handler.Handle(ctx, u)
+				if err := p.handler.Accept(ctx, u); err != nil {
+					return err
+				}
 				if u.UpdateID > maxID {
 					maxID = u.UpdateID
 				}

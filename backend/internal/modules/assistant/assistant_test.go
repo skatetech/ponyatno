@@ -20,6 +20,7 @@ import (
 )
 
 type fakeRepo struct {
+	Repository
 	mu    sync.Mutex
 	items map[uuid.UUID]ListItem
 }

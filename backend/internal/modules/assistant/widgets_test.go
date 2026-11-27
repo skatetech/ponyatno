@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"compress/zlib"
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -14,137 +17,142 @@ import (
 	"boilerplate/internal/shared/apperr"
 )
 
-func zlibSize(s string) int {
+func TestWidgetHTMLSize(t *testing.T) {
 	var b bytes.Buffer
 	w, _ := zlib.NewWriterLevel(&b, 9)
-	_, _ = w.Write([]byte(s))
+	_, _ = w.Write([]byte(widgetHTML))
 	_ = w.Close()
-	return b.Len()
-}
-
-func TestWidgetHTMLSize(t *testing.T) {
-	for name, html := range map[string]string{
-		"list": listWidgetHTML, "events": eventsWidgetHTML, "alarms": alarmsWidgetHTML, "mail": mailWidgetHTML,
-	} {
-		if len(html) > 32768 {
-			t.Errorf("%s raw %d > 32768", name, len(html))
-		}
-		if z := zlibSize(html); z > 4096 {
-			t.Errorf("%s zlib %d > 4096", name, z)
-		}
+	if len(widgetHTML) > 32768 || b.Len() > 4096 {
+		t.Fatalf("widget is too large: raw %d, compressed %d", len(widgetHTML), b.Len())
 	}
 }
 
-func TestListDataTruncation(t *testing.T) {
-	var items []ListItem
-	for i := 0; i < 20; i++ {
-		items = append(items, ListItem{ID: uuid.New(), Title: "позиция", Done: false})
+func TestWidgetPaginatesAndBoundsUTF8(t *testing.T) {
+	var rows []widgetRow
+	for i := 0; i < 7; i++ {
+		rows = append(rows, widgetRow{Text: strings.Repeat("🍏<&\"молоко", 200), Buttons: []widgetButton{{"Удалить", "del:" + uuid.NewString()}}})
 	}
-	data := listData("Покупки", items)
-	if len(data) > 1024 {
-		t.Fatalf("chat_data %d > 1024 bytes", len(data))
+	card := widgetPage(widgetCard{Title: "Покупки"}, rows, 1, "")
+	data, err := card.data()
+	if err != nil || len(data) > 1024 || !json.Valid([]byte(data)) {
+		t.Fatalf("invalid state: bytes=%d, err=%v", len(data), err)
 	}
-	if !bytes.Contains([]byte(data), []byte(`"more":12`)) {
-		t.Fatalf("expected more:12, got %s", data)
+	if len(card.Rows) != 3 || card.Buttons[0][1] != "page::0" || card.Buttons[1][1] != "page::2" {
+		t.Fatalf("bad page: %+v", card.Buttons)
 	}
 }
 
 type widgetSender struct {
-	edits   []string
-	answers int
+	Sender
+	edits []string
 }
 
-func (s *widgetSender) SendMessage(context.Context, int64, string) error { return nil }
-func (s *widgetSender) SendWidget(context.Context, int64, string, string, string, bool) (int64, error) {
-	return 1, nil
-}
 func (s *widgetSender) EditMessageWidgetData(_ context.Context, _, _ int64, data string) error {
 	s.edits = append(s.edits, data)
-	return nil
-}
-func (s *widgetSender) AnswerWidgetQuery(context.Context, string, string) error {
-	s.answers++
 	return nil
 }
 
 type widgetRepo struct {
 	Repository
-	link *sqlcgen.TelegramLink
-	item *ListItem
+	link    sqlcgen.TelegramLink
+	item    ListItem
+	kind    string
+	updates int
 }
 
 func (r *widgetRepo) GetLink(context.Context, int64) (sqlcgen.TelegramLink, error) {
-	if r.link != nil {
-		return *r.link, nil
-	}
-	return sqlcgen.TelegramLink{}, apperr.NotFound("telegram link")
+	return r.link, nil
 }
-func (r *widgetRepo) GetLinkByUser(context.Context, uuid.UUID) (sqlcgen.TelegramLink, error) {
-	if r.link != nil {
-		return *r.link, nil
+func (r *widgetRepo) WidgetKind(context.Context, int64, int64, uuid.UUID) (string, error) {
+	if r.kind == "" {
+		return "", apperr.NotFound("widget")
 	}
-	return sqlcgen.TelegramLink{}, apperr.NotFound("telegram link")
+	return r.kind, nil
 }
 func (r *widgetRepo) GetItem(context.Context, uuid.UUID) (ListItem, error) {
-	if r.item != nil {
-		return *r.item, nil
-	}
-	return ListItem{}, apperr.NotFound("list item")
+	return r.item, nil
 }
 func (r *widgetRepo) UpdateItem(_ context.Context, it ListItem) (ListItem, error) {
-	r.item.Done = it.Done
-	return *r.item, nil
+	r.item = it
+	r.updates++
+	return it, nil
 }
 func (r *widgetRepo) ListItems(context.Context, uuid.UUID, string, bool) ([]ListItem, error) {
-	if r.item != nil {
-		return []ListItem{*r.item}, nil
-	}
-	return nil, nil
+	return []ListItem{r.item}, nil
 }
 
-func TestHandleWidgetQueryDone(t *testing.T) {
-	uid := uuid.New()
-	itemID := uuid.New()
-	repo := &widgetRepo{
-		link: &sqlcgen.TelegramLink{TelegramUserID: 100, ChatID: 100, UserID: uid, Timezone: "UTC"},
-		item: &ListItem{ID: itemID, OwnerID: uid, List: "shopping", Title: "молоко", Done: false, CreatedAt: time.Now()},
-	}
-	sender := &widgetSender{}
-	svc := NewService(repo, audit.NewMemory())
-	svc.SetSender(sender)
-	svc.HandleWidgetQuery(context.Background(), WidgetQuery{ID: "q1", FromID: 100, ChatID: 100, MessageID: 7, Data: "done:" + itemID.String()})
-	if !repo.item.Done {
-		t.Fatal("item must be marked done")
-	}
-	if len(sender.edits) != 1 || sender.answers != 1 {
-		t.Fatalf("expected 1 edit + 1 answer, got edits=%d answers=%d", len(sender.edits), sender.answers)
+type widgetPermissions map[string]struct{}
+
+func (p widgetPermissions) Effective(context.Context, uuid.UUID) (map[string]struct{}, error) {
+	return p, nil
+}
+
+func TestWidgetActionChecksPermissionsAndMessage(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, itemKind, code string
+		chatID                     int64
+		write, own                 bool
+	}{
+		{"valid", ListShopping, ListShopping, "", 100, true, true},
+		{"readonly", ListShopping, ListShopping, "forbidden", 100, false, true},
+		{"wrong chat", ListShopping, ListShopping, "bad_request", 200, true, true},
+		{"unregistered", "", ListShopping, "bad_request", 100, true, true},
+		{"wrong list", ListTodo, ListShopping, "not_found", 100, true, true},
+		{"wrong owner", ListShopping, ListShopping, "not_found", 100, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			uid := uuid.New()
+			repo := &widgetRepo{
+				link: sqlcgen.TelegramLink{TelegramUserID: 100, ChatID: 100, UserID: uid},
+				item: ListItem{ID: uuid.New(), OwnerID: uid, List: tc.itemKind, Title: "молоко"},
+				kind: tc.kind,
+			}
+			if !tc.own {
+				repo.item.OwnerID = uuid.New()
+			}
+			sender := &widgetSender{}
+			svc := NewService(repo, audit.NewMemory())
+			perms := widgetPermissions{PermRead: {}}
+			if tc.write {
+				perms[PermWrite] = struct{}{}
+			}
+			svc.SetAgent(nil, perms)
+			svc.SetSender(sender)
+			query := WidgetQuery{FromID: 100, ChatID: tc.chatID, MessageID: 7, Data: "done:" + repo.item.ID.String()}
+			err := svc.ApplyWidgetQuery(context.Background(), query)
+			if tc.code != "" {
+				if !apperr.Is(err, tc.code) || repo.item.Done || len(sender.edits) != 0 {
+					t.Fatalf("unexpected action result: %v, done=%t, edits=%d", err, repo.item.Done, len(sender.edits))
+				}
+				return
+			}
+			if err != nil || !repo.item.Done || len(sender.edits) != 1 {
+				t.Fatalf("valid action failed: %v", err)
+			}
+			if err := svc.ApplyWidgetQuery(context.Background(), query); err != nil || repo.updates != 1 {
+				t.Fatalf("duplicate applied: %v, updates=%d", err, repo.updates)
+			}
+		})
 	}
 }
 
-func TestHandleWidgetQueryForeignItem(t *testing.T) {
-	uid := uuid.New()
-	repo := &widgetRepo{
-		link: &sqlcgen.TelegramLink{TelegramUserID: 100, ChatID: 100, UserID: uid, Timezone: "UTC"},
-		item: &ListItem{ID: uuid.New(), OwnerID: uuid.New(), List: "shopping", Title: "чужое"}, // different owner
-	}
-	sender := &widgetSender{}
-	svc := NewService(repo, audit.NewMemory())
-	svc.SetSender(sender)
-	svc.HandleWidgetQuery(context.Background(), WidgetQuery{ID: "q1", FromID: 100, ChatID: 100, MessageID: 7, Data: "del:" + repo.item.ID.String()})
-	if len(sender.edits) != 0 {
-		t.Fatal("foreign item must not be modified")
-	}
-	if sender.answers != 1 {
-		t.Fatal("query must still be answered")
-	}
-}
-
-func TestHandleWidgetQueryNoLink(t *testing.T) {
-	sender := &widgetSender{}
+func TestTelegramGoogleCallbackRejectsOtherBrowser(t *testing.T) {
 	svc := NewService(&widgetRepo{}, audit.NewMemory())
-	svc.SetSender(sender)
-	svc.HandleWidgetQuery(context.Background(), WidgetQuery{ID: "q1", FromID: 999, Data: "done:x"})
-	if sender.answers != 1 || len(sender.edits) != 0 {
-		t.Fatalf("no link: answers=%d edits=%d", sender.answers, len(sender.edits))
+	svc.SetWeb("https://example.test", "mybot", "UTC")
+	svc.tokenKey = "synthetic-test-key"
+	handler := NewHandler(svc)
+	state := "tg-" + uuid.NewString()
+	for _, cookieValue := range []string{"", svc.telegramGoogleBrowserKey("tg-" + uuid.NewString())} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/assistant/google/callback?code=test&state="+state, nil)
+		if cookieValue != "" {
+			req.AddCookie(&http.Cookie{Name: telegramGoogleCookie(state), Value: cookieValue})
+		}
+		w := httptest.NewRecorder()
+		if err := handler.googleCallback(w, req); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != http.StatusFound || w.Header().Get("Location") != "https://example.test/assistant?error=google" {
+			t.Fatalf("callback accepted another browser: status=%d, location=%q", w.Code, w.Header().Get("Location"))
+		}
 	}
 }

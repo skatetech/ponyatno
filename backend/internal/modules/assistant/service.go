@@ -16,6 +16,7 @@ import (
 // Repository is declared by the consumer so tests can swap it for a fake.
 type Repository interface {
 	CreateItem(ctx context.Context, owner uuid.UUID, list, title string) (ListItem, error)
+	CreateItemForTelegramUpdate(ctx context.Context, updateID int64, owner uuid.UUID, list, title string) (ListItem, bool, error)
 	GetItem(ctx context.Context, id uuid.UUID) (ListItem, error)
 	ListItems(ctx context.Context, owner uuid.UUID, list string, includeDone bool) ([]ListItem, error)
 	UpdateItem(ctx context.Context, it ListItem) (ListItem, error)
@@ -26,9 +27,11 @@ type Repository interface {
 	CreateLink(ctx context.Context, telegramUserID, chatID int64, userID uuid.UUID, tz string) (sqlcgen.TelegramLink, error)
 	SetConversation(ctx context.Context, telegramUserID int64, conv uuid.UUID) error
 	DeleteLink(ctx context.Context, telegramUserID int64) error
-	DeleteLinkByUser(ctx context.Context, userID uuid.UUID) error
+	BindTelegramByCode(ctx context.Context, code string, userID uuid.UUID, tz string) (sqlcgen.TelegramLink, error)
 	CreateCode(ctx context.Context, code string, telegramUserID, chatID int64, expires time.Time) (sqlcgen.TelegramLinkCode, error)
 	ConsumeCode(ctx context.Context, code string) (sqlcgen.TelegramLinkCode, error)
+	SaveWidgetMessage(ctx context.Context, chatID, messageID int64, linkID uuid.UUID, kind string) error
+	WidgetKind(ctx context.Context, chatID, messageID int64, linkID uuid.UUID) (string, error)
 	GetOffset(ctx context.Context) (int64, error)
 	SetOffset(ctx context.Context, offset int64) error
 
@@ -38,6 +41,11 @@ type Repository interface {
 	DeleteAccount(ctx context.Context, userID uuid.UUID) error
 	CreateState(ctx context.Context, state string, userID uuid.UUID, expires time.Time) (sqlcgen.GoogleOauthState, error)
 	ConsumeState(ctx context.Context, state string) (sqlcgen.GoogleOauthState, error)
+	PendingOAuthState(ctx context.Context, state string, userID uuid.UUID) error
+	SavePendingTelegramGoogle(ctx context.Context, userID uuid.UUID, email string, refreshEnc []byte, expires time.Time) error
+	PendingTelegramGoogle(ctx context.Context, userID uuid.UUID) (string, uuid.UUID, error)
+	ConfirmTelegramGoogle(ctx context.Context, userID, confirmationID uuid.UUID, scopes, work, family string) error
+	CleanupTelegram(ctx context.Context) error
 
 	CreateAlarm(ctx context.Context, owner uuid.UUID, chatID int64, kind string, fireAt time.Time, message, calendarID, eventID string) (sqlcgen.Alarm, error)
 	GetAlarm(ctx context.Context, id uuid.UUID) (sqlcgen.Alarm, error)
@@ -135,9 +143,13 @@ func (s *Service) CreateItem(ctx context.Context, p *reqctx.Principal, req Creat
 	if err != nil {
 		return ListItem{}, err
 	}
+	s.auditListAddition(ctx, it)
+	return it, nil
+}
+
+func (s *Service) auditListAddition(ctx context.Context, it ListItem) {
 	s.audit.Record(ctx, audit.Event{Action: "assistant.list.add", ResourceType: "list_item", ResourceID: it.ID.String(),
 		Metadata: map[string]any{"list": it.List, "title": it.Title}})
-	return it, nil
 }
 
 func (s *Service) ListItems(ctx context.Context, p *reqctx.Principal, list string, includeDone bool) ([]ListItem, error) {

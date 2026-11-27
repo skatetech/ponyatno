@@ -11,6 +11,7 @@ import (
 
 const (
 	RefreshCookie = "refresh_token"
+	miniAppCookie = "telegram_refresh_token"
 	CookiePath    = "/api/v1/auth"
 )
 
@@ -65,6 +66,27 @@ func (h *Handler) telegramLogin(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+func (h *Handler) telegramMiniAppLogin(w http.ResponseWriter, r *http.Request) error {
+	if err := h.checkOrigin(r); err != nil {
+		return err
+	}
+	if h.tgStore == nil {
+		return apperr.Unavailable("telegram_login_disabled", "Telegram login is not configured")
+	}
+	var data struct {
+		InitData string `json:"init_data"`
+	}
+	if err := httpx.Decode(r, &data); err != nil {
+		return err
+	}
+	session, err := h.svc.TelegramMiniAppLogin(r.Context(), data.InitData, h.tgBotToken, h.tgAdminIDs, h.tgStore)
+	if err != nil {
+		return err
+	}
+	h.respondMiniApp(w, session)
+	return nil
+}
+
 func (h *Handler) sameSite() http.SameSite {
 	switch h.cookie.SameSite {
 	case "strict":
@@ -86,6 +108,66 @@ func (h *Handler) setCookie(w http.ResponseWriter, value string, expires time.Ti
 		c.MaxAge = int(time.Until(expires).Seconds())
 	}
 	http.SetCookie(w, c)
+}
+
+func (h *Handler) setMiniAppCookie(w http.ResponseWriter, value string, expires time.Time) {
+	c := &http.Cookie{Name: miniAppCookie, Value: value, Path: CookiePath, HttpOnly: true,
+		Secure: h.cookie.Secure, SameSite: http.SameSiteLaxMode}
+	if c.Secure {
+		c.SameSite = http.SameSiteNoneMode
+		c.Partitioned = true
+	}
+	if value == "" {
+		c.MaxAge = -1
+	} else {
+		c.Expires = expires
+		c.MaxAge = int(time.Until(expires).Seconds())
+	}
+	http.SetCookie(w, c)
+}
+
+func (h *Handler) respondMiniApp(w http.ResponseWriter, session *Session) {
+	h.setMiniAppCookie(w, session.Refresh, session.RefreshExpires)
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.JSON(w, http.StatusOK, session.Response)
+}
+
+func (h *Handler) refreshMiniApp(w http.ResponseWriter, r *http.Request) error {
+	if err := h.checkOrigin(r); err != nil {
+		return err
+	}
+	if h.tgStore == nil {
+		return errInvalidRefresh
+	}
+	var body struct {
+		InitData string `json:"init_data"`
+	}
+	if err := httpx.Decode(r, &body); err != nil {
+		return err
+	}
+	// The refresh cookie supplies freshness. The Telegram signature binds it
+	// to the account that opened this instance of the Mini App.
+	data, err := verifyTelegramMiniApp(body.InitData, h.tgBotToken, time.Now(), false)
+	if err != nil {
+		return err
+	}
+	userID, err := h.tgStore.UserIDByTelegram(r.Context(), data.ID)
+	if err != nil {
+		return errInvalidRefresh
+	}
+	c, err := r.Cookie(miniAppCookie)
+	if err != nil {
+		return errInvalidRefresh
+	}
+	session, err := h.svc.refreshForUser(r.Context(), c.Value, &userID)
+	if err != nil {
+		if apperr.From(err).Status == http.StatusUnauthorized {
+			h.setMiniAppCookie(w, "", time.Time{})
+		}
+		return err
+	}
+	h.respondMiniApp(w, session)
+	return nil
 }
 
 func (h *Handler) readCookie(r *http.Request) string {
@@ -169,6 +251,20 @@ func (h *Handler) logout(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+func (h *Handler) logoutMiniApp(w http.ResponseWriter, r *http.Request) error {
+	if err := h.checkOrigin(r); err != nil {
+		return err
+	}
+	if cookie, err := r.Cookie(miniAppCookie); err == nil {
+		if err := h.svc.Logout(r.Context(), cookie.Value); err != nil {
+			return err
+		}
+	}
+	h.setMiniAppCookie(w, "", time.Time{})
+	httpx.NoContent(w)
+	return nil
+}
+
 func (h *Handler) logoutAll(w http.ResponseWriter, r *http.Request) error {
 	p, err := httpx.Principal(r)
 	if err != nil {
@@ -178,6 +274,7 @@ func (h *Handler) logoutAll(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	h.setCookie(w, "", time.Time{})
+	h.setMiniAppCookie(w, "", time.Time{})
 	httpx.NoContent(w)
 	return nil
 }

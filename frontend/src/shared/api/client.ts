@@ -70,11 +70,25 @@ async function rawFetch(url: string, init: RequestInit): Promise<Response> {
 
 // ---- refresh: one request at a time, everyone else awaits the same promise ----
 
+type TelegramWebApp = { initData: string; ready: () => void }
+
+export function telegramWebApp() {
+  return (window as Window & { Telegram?: { WebApp?: TelegramWebApp } }).Telegram?.WebApp
+}
+
 let refreshing: Promise<string | null> | null = null
 
 async function doRefresh(): Promise<string | null> {
   for (let attempt = 0; attempt < 2; attempt++) {
-    const res = await rawFetch(`${API_BASE}/auth/refresh`, { method: 'POST', credentials: 'include' })
+    const initData = telegramWebApp()?.initData
+    const endpoint = initData ? '/auth/telegram/mini-app/refresh' : '/auth/refresh'
+    const res = await rawFetch(`${API_BASE}${endpoint}`, {
+      method: 'POST',
+      credentials: 'include',
+      ...(initData
+        ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ init_data: initData }) }
+        : {}),
+    })
     if (res.ok) {
       const data = (await res.json()) as TokenResponse
       useAuthStore.getState().setSession(data)

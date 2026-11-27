@@ -1,5 +1,5 @@
 import { Check, Link2, Mail, MessageSquare, Mic, X } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { useCan } from '@/features/auth/permissions'
@@ -8,6 +8,7 @@ import { Input } from '@/shared/ui/input'
 import { Field } from '@/shared/ui/label'
 import { ErrorState, LoadingState, PageHeader } from '@/shared/ui/states'
 import { useAssistantStatus, useGoogleConnect, useLinkTelegram } from './api'
+import { AssistantLists } from './list-panel'
 
 function StatusRow({
   ok,
@@ -37,31 +38,10 @@ export default function AssistantPage() {
   const link = useLinkTelegram()
   const connect = useGoogleConnect()
   const [params, setParams] = useSearchParams()
-  const [code, setCode] = useState('')
+  const [code, setCode] = useState(params.get('code') ?? '')
+  const [showLists, setShowLists] = useState(false)
   const canWrite = useCan('assistant:write')
-  const linkedRef = useRef(false)
-
-  // Auto-link when arriving from the bot's /start deep link (?code=...).
-  // The ref guards against StrictMode's double effect (the code is single-use).
-  useEffect(() => {
-    const c = params.get('code')
-    if (c && !linkedRef.current) {
-      linkedRef.current = true
-      link.mutate(
-        { code: c },
-        {
-          onSuccess: () => {
-            toast.success('Telegram привязан')
-            params.delete('code')
-            setParams(params, { replace: true })
-          },
-          onError: (e) => toast.error(e instanceof Error ? e.message : 'Не удалось привязать'),
-        },
-      )
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
+  const googleState = params.get('google_state')
   useEffect(() => {
     if (params.get('connected')) {
       toast.success('Google подключён')
@@ -127,6 +107,8 @@ export default function AssistantPage() {
                         onSuccess: () => {
                           toast.success('Telegram привязан')
                           setCode('')
+                          params.delete('code')
+                          setParams(params, { replace: true })
                         },
                         onError: (e) => toast.error(e instanceof Error ? e.message : 'Ошибка'),
                       },
@@ -140,7 +122,7 @@ export default function AssistantPage() {
           </div>
         )}
 
-        {canWrite && !s.google_connected && (
+        {canWrite && (!s.google_connected || googleState) && (
           <div className="rounded-lg border p-4">
             <p className="mb-2 text-sm text-muted-foreground">
               Подключите Google, чтобы ассистент читал календари (рабочий и семейный) и непрочитанные письма.
@@ -148,14 +130,22 @@ export default function AssistantPage() {
             <Button
               disabled={connect.isPending}
               onClick={() =>
-                connect.mutate(undefined, {
+                connect.mutate(googleState ?? undefined, {
                   onError: (e) => toast.error(e instanceof Error ? e.message : 'Ошибка'),
                 })
               }
             >
-              Подключить Google
+              {googleState ? 'Продолжить подключение из Telegram' : 'Подключить Google'}
             </Button>
           </div>
+        )}
+
+        {showLists ? (
+          <AssistantLists />
+        ) : (
+          <Button variant="outline" onClick={() => setShowLists(true)}>
+            Открыть списки
+          </Button>
         )}
 
         {s.google_connected && (s.work_calendar_id || s.family_calendar_id) && (

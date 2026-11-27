@@ -1,9 +1,12 @@
 package assistant
 
 import (
+	"crypto/hmac"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
 	"boilerplate/internal/platform/httpx"
 	"boilerplate/internal/shared/apperr"
@@ -131,11 +134,59 @@ func (h *Handler) googleAuthURL(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+func (h *Handler) telegramGoogleStart(w http.ResponseWriter, r *http.Request) error {
+	p, err := httpx.Principal(r)
+	if err != nil {
+		return err
+	}
+	state := r.URL.Query().Get("state")
+	cookieName := telegramGoogleCookie(state)
+	if cookieName == "" {
+		return apperr.BadRequest("Недействительная ссылка подключения Google")
+	}
+	if h.svc.google == nil || !h.svc.google.Enabled() || h.svc.tokenKey == "" {
+		return apperr.Unavailable("google_not_configured", "Интеграция Google не настроена")
+	}
+	if err := h.svc.repo.PendingOAuthState(r.Context(), state, p.UserID); err != nil {
+		return err
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: cookieName, Value: h.svc.telegramGoogleBrowserKey(state),
+		Path: "/api/v1/assistant/google/callback", HttpOnly: true,
+		Secure:   strings.HasPrefix(h.svc.google.cfg.RedirectURL, "https://"),
+		SameSite: http.SameSiteLaxMode, MaxAge: 600,
+	})
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.JSON(w, http.StatusOK, map[string]string{"url": h.svc.google.AuthURL(state)})
+	return nil
+}
+
+func telegramGoogleCookie(state string) string {
+	id, err := uuid.Parse(strings.TrimPrefix(state, "tg-"))
+	if !strings.HasPrefix(state, "tg-") || err != nil {
+		return ""
+	}
+	return "assistant_google_" + id.String()
+}
+
 // googleCallback is public (no bearer token): Google redirects here with code+state.
 func (h *Handler) googleCallback(w http.ResponseWriter, r *http.Request) error {
 	q := r.URL.Query()
+	if strings.HasPrefix(q.Get("state"), "tg-") {
+		name := telegramGoogleCookie(q.Get("state"))
+		cookie, err := r.Cookie(name)
+		if name == "" || err != nil || h.svc.tokenKey == "" ||
+			!hmac.Equal([]byte(cookie.Value), []byte(h.svc.telegramGoogleBrowserKey(q.Get("state")))) {
+			http.Redirect(w, r, h.svc.WebURL()+"/assistant?error=google", http.StatusFound)
+			return nil
+		}
+	}
 	if err := h.svc.GoogleCallback(r.Context(), q.Get("code"), q.Get("state")); err != nil {
 		http.Redirect(w, r, h.svc.WebURL()+"/assistant?error=google", http.StatusFound)
+		return nil
+	}
+	if strings.HasPrefix(q.Get("state"), "tg-") && h.svc.botUsername != "" {
+		http.Redirect(w, r, "https://t.me/"+h.svc.botUsername+"?start=google", http.StatusFound)
 		return nil
 	}
 	http.Redirect(w, r, h.svc.WebURL()+"/assistant?connected=1", http.StatusFound)

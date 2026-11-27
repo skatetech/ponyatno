@@ -171,6 +171,7 @@ func (s *Service) alarmFireJob(ctx context.Context, run *jobs.Run) (any, error) 
 // (recovering delayed tasks lost on restart). Running reminders first means a
 // freshly inserted due reminder is delivered in the same tick.
 func (s *Service) tickJob(ctx context.Context, run *jobs.Run) (any, error) {
+	cleanupErr := s.repo.CleanupTelegram(ctx)
 	s.calendarReminders(ctx)
 	due, err := s.repo.ListDueAlarms(ctx, 100)
 	if err != nil {
@@ -186,7 +187,7 @@ func (s *Service) tickJob(ctx context.Context, run *jobs.Run) (any, error) {
 			enqueued++
 		}
 	}
-	return map[string]any{"due": len(due), "enqueued": enqueued}, nil
+	return map[string]any{"due": len(due), "enqueued": enqueued}, cleanupErr
 }
 
 // calendarReminders schedules a reminder 30 minutes before each upcoming event

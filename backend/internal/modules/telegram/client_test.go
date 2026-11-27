@@ -121,3 +121,14 @@ func TestTokenNeverLeaksInErrors(t *testing.T) {
 		t.Fatalf("bot token leaked into error: %v", err)
 	}
 }
+
+func TestUnchangedWidgetEditSucceeds(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"ok":false,"description":"Bad Request: message is not modified"}`))
+	})
+	if err := client.EditMessageWidgetData(context.Background(), 7, 10, "{}"); err != nil {
+		t.Fatal(err)
+	}
+}

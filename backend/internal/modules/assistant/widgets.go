@@ -2,247 +2,425 @@ package assistant
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
+	"fmt"
+	"strconv"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
 	"boilerplate/internal/platform/db/sqlcgen"
+	"boilerplate/internal/shared/apperr"
 	"boilerplate/internal/shared/reqctx"
 )
 
-// WidgetQuery is a tap on a widget button, decoupled from the telegram package.
+//go:embed widgets/card.html
+var widgetHTML string
+
 type WidgetQuery struct {
-	ID        string
 	FromID    int64
 	ChatID    int64
 	MessageID int64
 	Data      string
 }
 
-// Widget HTML templates. Self-contained, vanilla JS, inline, buttons only,
-// theme via --tg-theme-*, state from TelegramWidget.chatData. Each is well
-// under 4096 bytes gzipped. Buttons use event delegation (data-a/data-id) and
-// call TelegramWidget.request synchronously in the tap handler.
-const listWidgetHTML = `<div id="r"></div><script>var W=window.TelegramWidget,r=document.getElementById('r');function E(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}function R(){var d=null;try{d=JSON.parse(W.chatData)}catch(x){}var h='<h3>'+E(d&&d.t||'Список')+'</h3>';if(!d||!d.i||!d.i.length){h+='<p>Пусто</p>'}else{for(var k=0;k<d.i.length;k++){var it=d.i[k];h+='<div style="display:flex;gap:6px;align-items:center;margin:2px 0"><span style="flex:1;'+(it.d?'text-decoration:line-through;opacity:.6':'')+'">'+E(it.t)+'</span><button data-a="'+(it.d?'undo':'done')+'" data-id="'+it.id+'">'+(it.d?'↩':'✓')+'</button><button data-a="del" data-id="'+it.id+'">✕</button></div>'}if(d.more)h+='<p style="opacity:.6">+ ещё '+d.more+'</p>'}r.innerHTML=h}r.addEventListener('click',function(e){var b=e.target;if(b.tagName!=='BUTTON')return;W.request(b.getAttribute('data-a')+':'+b.getAttribute('data-id')).then(function(){},function(){})});W.onEvent('chatDataChanged',R);R();W.ready();</script>`
+const (
+	widgetMenu     = "menu"
+	widgetSettings = "settings"
+	widgetEvents   = "events"
+	widgetAlarms   = "alarms"
+	widgetMail     = "mail"
+	widgetAdmin    = "admin"
+	widgetPageSize = 3
+)
 
-const eventsWidgetHTML = `<div id="r"></div><script>var W=window.TelegramWidget,r=document.getElementById('r');function E(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}function R(){var d=null;try{d=JSON.parse(W.chatData)}catch(x){}var h='<h3>Сегодня</h3>';if(!d||!d.e||!d.e.length){h+='<p>Нет событий</p>'}else{for(var k=0;k<d.e.length;k++){var v=d.e[k];h+='<div style="margin:2px 0"><b>'+E(v.tm)+'</b> ['+E(v.c)+'] '+E(v.t)+'</div>'}}h+='<button data-a="refresh" data-id="events">Обновить</button>';r.innerHTML=h}r.addEventListener('click',function(e){var b=e.target;if(b.tagName!=='BUTTON')return;W.request(b.getAttribute('data-a')+':'+b.getAttribute('data-id')).then(function(){},function(){})});W.onEvent('chatDataChanged',R);R();W.ready();</script>`
+type widgetButton [2]string
 
-const alarmsWidgetHTML = `<div id="r"></div><script>var W=window.TelegramWidget,r=document.getElementById('r');function E(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}function R(){var d=null;try{d=JSON.parse(W.chatData)}catch(x){}var h='<h3>Будильники</h3>';if(!d||!d.a||!d.a.length){h+='<p>Нет будильников</p>'}else{for(var k=0;k<d.a.length;k++){var v=d.a[k];h+='<div style="display:flex;gap:6px;align-items:center;margin:2px 0"><span style="flex:1"><b>'+E(v.tm)+'</b> '+E(v.t)+'</span><button data-a="cancel" data-id="'+v.id+'">✕</button></div>'}}h+='<button data-a="refresh" data-id="alarms">Обновить</button>';r.innerHTML=h}r.addEventListener('click',function(e){var b=e.target;if(b.tagName!=='BUTTON')return;W.request(b.getAttribute('data-a')+':'+b.getAttribute('data-id')).then(function(){},function(){})});W.onEvent('chatDataChanged',R);R();W.ready();</script>`
-
-const mailWidgetHTML = `<div id="r"></div><script>var W=window.TelegramWidget,r=document.getElementById('r');function E(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}function R(){var d=null;try{d=JSON.parse(W.chatData)}catch(x){}var h='<h3>Непрочитанные</h3>';if(!d||!d.m||!d.m.length){h+='<p>Писем нет</p>'}else{for(var k=0;k<d.m.length;k++){var v=d.m[k];h+='<div style="margin:3px 0"><b>'+E(v.f)+'</b><br>'+E(v.s)+'</div>'}}h+='<button data-a="refresh" data-id="mail">Обновить</button>';r.innerHTML=h}r.addEventListener('click',function(e){var b=e.target;if(b.tagName!=='BUTTON')return;W.request(b.getAttribute('data-a')+':'+b.getAttribute('data-id')).then(function(){},function(){})});W.onEvent('chatDataChanged',R);R();W.ready();</script>`
-
-const widgetItemLimit = 8
-
-// ---- chat_data builders (each ≤1024 bytes) ----
-
-type wItem struct {
-	ID string `json:"id"`
-	T  string `json:"t"`
-	D  bool   `json:"d"`
+type widgetRow struct {
+	Text    string         `json:"text"`
+	Buttons []widgetButton `json:"buttons,omitempty"`
 }
 
-func listData(title string, items []ListItem) string {
-	more := 0
-	if len(items) > widgetItemLimit {
-		more = len(items) - widgetItemLimit
-		items = items[:widgetItemLimit]
-	}
-	wi := make([]wItem, len(items))
-	for i, it := range items {
-		wi[i] = wItem{ID: it.ID.String(), T: it.Title, D: it.Done}
-	}
-	b, _ := json.Marshal(struct {
-		T    string  `json:"t"`
-		I    []wItem `json:"i"`
-		More int     `json:"more,omitempty"`
-	}{T: title, I: wi, More: more})
-	return string(b)
+type widgetCard struct {
+	Title   string         `json:"title"`
+	Hint    string         `json:"hint,omitempty"`
+	Rows    []widgetRow    `json:"rows,omitempty"`
+	Buttons []widgetButton `json:"buttons,omitempty"`
 }
 
-func eventsData(loc *time.Location, events []labeledEvent) string {
-	if len(events) > widgetItemLimit {
-		events = events[:widgetItemLimit]
+func widgetPage(card widgetCard, rows []widgetRow, page int, filter string) widgetCard {
+	page = min(page, max(0, (len(rows)-1)/widgetPageSize))
+	first := page * widgetPageSize
+	last := min(first+widgetPageSize, len(rows))
+	card.Rows = rows[first:last]
+	if first > 0 {
+		card.Buttons = append(card.Buttons, widgetButton{"Назад", fmt.Sprintf("page:%s:%d", filter, page-1)})
 	}
-	type ev struct {
-		TM string `json:"tm"`
-		C  string `json:"c"`
-		T  string `json:"t"`
+	if last < len(rows) {
+		card.Buttons = append(card.Buttons, widgetButton{"Дальше", fmt.Sprintf("page:%s:%d", filter, page+1)})
 	}
-	out := make([]ev, len(events))
-	for i, e := range events {
-		tm := e.Start.In(loc).Format("15:04")
-		if e.AllDay {
-			tm = "весь день"
+	if len(rows) == 0 && card.Hint == "" {
+		card.Hint = "Пока пусто"
+	}
+	return card
+}
+
+func (c widgetCard) data() (string, error) {
+	var payload strings.Builder
+	encoder := json.NewEncoder(&payload)
+	encoder.SetEscapeHTML(false)
+	for {
+		payload.Reset()
+		if err := encoder.Encode(c); err != nil {
+			return "", err
 		}
-		out[i] = ev{TM: tm, C: e.label, T: e.Summary}
+		if payload.Len()-1 <= 1024 {
+			return strings.TrimSuffix(payload.String(), "\n"), nil
+		}
+		longest := -1
+		for i, row := range c.Rows {
+			if len(row.Text) > 8 && (longest == -1 || len(row.Text) > len(c.Rows[longest].Text)) {
+				longest = i
+			}
+		}
+		if longest == -1 {
+			return "", fmt.Errorf("telegram widget state exceeds 1024 bytes")
+		}
+		text := []rune(c.Rows[longest].Text)
+		c.Rows[longest].Text = string(text[:len(text)/2]) + "…"
 	}
-	b, _ := json.Marshal(struct {
-		E []ev `json:"e"`
-	}{E: out})
-	return string(b)
 }
 
-func alarmsData(loc *time.Location, alarms []sqlcgen.Alarm) string {
-	type al struct {
-		ID string `json:"id"`
-		TM string `json:"tm"`
-		T  string `json:"t"`
+func (s *Service) buildWidget(ctx context.Context, p *reqctx.Principal, kind, filter string, page int) (widgetCard, error) {
+	if !p.Can(PermRead) {
+		return widgetCard{}, apperr.New(403, "forbidden", "Нет доступа к ассистенту")
 	}
-	out := make([]al, len(alarms))
-	for i, a := range alarms {
-		out[i] = al{ID: a.ID.String(), TM: a.FireAt.In(loc).Format("02.01 15:04"), T: a.Message}
+	var card widgetCard
+	var rows []widgetRow
+	switch kind {
+	case widgetMenu:
+		card = widgetCard{Title: "Ассистент", Buttons: []widgetButton{
+			{"Покупки", "open:shopping"}, {"Дела", "open:todo"}, {"Календарь", "open:events"},
+			{"Почта", "open:mail"}, {"Будильники", "open:alarms"}, {"Настройки", "open:settings"},
+			{"Приложение", "open:app"},
+		}}
+		if p.Can(PermReadAny) {
+			card.Buttons = append(card.Buttons, widgetButton{"Сводка", "open:admin"})
+		}
+		return card, nil
+	case widgetSettings:
+		status := s.Status(ctx, p)
+		card.Title = "Настройки"
+		card.Rows = []widgetRow{{Text: "Telegram привязан"}}
+		if status.GoogleConnected {
+			card.Rows = append(card.Rows, widgetRow{Text: "Google подключён: " + status.GoogleEmail})
+		} else {
+			card.Rows = append(card.Rows, widgetRow{Text: "Google не подключён"})
+		}
+		if status.STTEnabled {
+			card.Rows = append(card.Rows, widgetRow{Text: "Распознавание речи включено"})
+		} else {
+			card.Rows = append(card.Rows, widgetRow{Text: "Распознавание речи выключено"})
+		}
+		if p.Can(PermWrite) {
+			card.Buttons = []widgetButton{{"Подключить Google", "google:"}}
+			if email, id, err := s.repo.PendingTelegramGoogle(ctx, p.UserID); err == nil {
+				card.Rows = append(card.Rows, widgetRow{Text: "Подтвердите подключение: " + email})
+				card.Buttons = append(card.Buttons, widgetButton{"Подтвердить Google", "confirm_google:" + id.String()})
+			} else if !apperr.Is(err, "not_found") {
+				return widgetCard{}, err
+			}
+		}
+		return card, nil
+	case widgetAdmin:
+		if !p.Can(PermReadAny) {
+			return card, apperr.New(403, "forbidden", "Нет доступа к сводке")
+		}
+		stats, err := s.AdminStats(ctx)
+		if err != nil {
+			return card, err
+		}
+		return widgetCard{Title: "Сводка ассистента", Rows: []widgetRow{
+			{Text: fmt.Sprintf("Пользователи: %d · Telegram: %d", stats.UsersTotal, stats.TelegramLinked)},
+			{Text: fmt.Sprintf("Позиции списков: %d · Будильники: %d", stats.ListsTotal, stats.AlarmsScheduled)},
+			{Text: fmt.Sprintf("LLM-вызовы: %d · Стоимость: $%.4f", stats.TracesTotal, stats.CostUsdTotal)},
+		}}, nil
+	case ListShopping, ListTodo:
+		card.Title = ListTitle(kind)
+		if p.Can(PermWrite) {
+			command := "/buy"
+			if kind == ListTodo {
+				command = "/task"
+			}
+			card.Hint = "Добавить: " + command + " название"
+		}
+		items, err := s.ListItems(ctx, p, kind, true)
+		if err != nil {
+			return card, err
+		}
+		for _, item := range items {
+			row := widgetRow{Text: mark(item.Done) + " " + item.Title}
+			if p.Can(PermWrite) {
+				toggle := widgetButton{"Готово", "done:" + item.ID.String()}
+				if item.Done {
+					toggle = widgetButton{"Вернуть", "undo:" + item.ID.String()}
+				}
+				row.Buttons = []widgetButton{toggle, {"Удалить", "del:" + item.ID.String()}, {"Код для переименования", "copy:/rename " + item.ID.String()}}
+			}
+			rows = append(rows, row)
+		}
+	case widgetEvents:
+		card.Title = "Планы на сегодня"
+		if filter != "work" && filter != "family" {
+			filter = "both"
+		}
+		card.Buttons = []widgetButton{{"Все", "page:both:0"}, {"Рабочий", "page:work:0"}, {"Семейный", "page:family:0"}}
+		events, err := s.listEvents(ctx, p, "today", filter)
+		if err != nil {
+			return card, err
+		}
+		loc := s.location(ctx, p.UserID)
+		for _, event := range events {
+			when := "весь день"
+			if !event.AllDay {
+				when = event.Start.In(loc).Format("15:04")
+			}
+			row := widgetRow{Text: when + " · " + event.label + " · " + event.Summary}
+			if p.Can(PermWrite) && len(event.ID) <= 230 {
+				row.Buttons = []widgetButton{{"Код события", "copy:" + event.calendar + " | " + event.ID}}
+			}
+			rows = append(rows, row)
+		}
+	case widgetAlarms:
+		card.Title = "Будильники"
+		alarms, err := s.repo.ListAlarmsByOwner(ctx, p.UserID)
+		if err != nil {
+			return card, err
+		}
+		loc := s.location(ctx, p.UserID)
+		for _, alarm := range alarms {
+			row := widgetRow{Text: alarm.FireAt.In(loc).Format("02.01 15:04") + " · " + alarm.Message}
+			if p.Can(PermWrite) {
+				row.Buttons = []widgetButton{{"Отменить", "cancel:" + alarm.ID.String()}}
+			}
+			rows = append(rows, row)
+		}
+	case widgetMail:
+		card.Title = "Непрочитанные письма"
+		access, _, err := s.accountToken(ctx, p.UserID)
+		if err != nil {
+			return card, err
+		}
+		mails, err := s.google.Unread(ctx, access, 30, "")
+		if err != nil {
+			return card, err
+		}
+		for _, mail := range mails {
+			rows = append(rows, widgetRow{Text: mail.From + " · " + mail.Subject})
+		}
+	default:
+		return card, apperr.BadRequest("Неизвестный раздел")
 	}
-	b, _ := json.Marshal(struct {
-		A []al `json:"a"`
-	}{A: out})
-	return string(b)
+	card.Buttons = append(card.Buttons, widgetButton{"Обновить", fmt.Sprintf("page:%s:%d", filter, page)})
+	return widgetPage(card, rows, page, filter), nil
 }
 
-func mailData(mails []MailMeta) string {
-	if len(mails) > widgetItemLimit {
-		mails = mails[:widgetItemLimit]
-	}
-	type ml struct {
-		F string `json:"f"`
-		S string `json:"s"`
-	}
-	out := make([]ml, len(mails))
-	for i, m := range mails {
-		out[i] = ml{F: m.From, S: m.Subject}
-	}
-	b, _ := json.Marshal(struct {
-		M []ml `json:"m"`
-	}{M: out})
-	return string(b)
-}
-
-// ---- sending widgets ----
-
-func (s *Service) SendListWidget(ctx context.Context, link sqlcgen.TelegramLink, list string) error {
-	items, err := s.repo.ListItems(ctx, link.UserID, list, true)
-	if err != nil {
-		return err
-	}
-	_, err = s.sender.SendWidget(ctx, link.ChatID, listWidgetHTML, ListTitle(list), listData(ListTitle(list), items), true)
-	return err
-}
-
-func (s *Service) SendEventsWidget(ctx context.Context, link sqlcgen.TelegramLink) error {
+// SendWidget presents a private assistant screen and records which actions the message can request.
+func (s *Service) SendWidget(ctx context.Context, link sqlcgen.TelegramLink, kind string) error {
 	ctx, p, err := s.principalFor(ctx, link)
 	if err != nil {
 		return err
 	}
-	events, err := s.listEvents(ctx, p, "today", "both")
+	card, err := s.buildWidget(ctx, p, kind, "", 0)
 	if err != nil {
 		return err
 	}
-	_, err = s.sender.SendWidget(ctx, link.ChatID, eventsWidgetHTML, "Планы на сегодня", eventsData(s.location(ctx, link.UserID), events), true)
-	return err
-}
-
-func (s *Service) SendAlarmsWidget(ctx context.Context, link sqlcgen.TelegramLink) error {
-	alarms, err := s.repo.ListAlarmsByOwner(ctx, link.UserID)
+	data, err := card.data()
 	if err != nil {
 		return err
 	}
-	_, err = s.sender.SendWidget(ctx, link.ChatID, alarmsWidgetHTML, "Будильники", alarmsData(s.location(ctx, link.UserID), alarms), true)
-	return err
+	messageID, err := s.sender.SendWidget(ctx, link.ChatID, widgetHTML, card.Title, data, true)
+	if apperr.Is(err, "telegram_error") {
+		text := []string{card.Title, card.Hint}
+		for _, row := range card.Rows {
+			text = append(text, row.Text)
+		}
+		if kind == widgetMenu || kind == widgetSettings {
+			text = append(text, "/list · /todo · /today · /mail · /alarms · /app")
+		}
+		return s.sender.SendMessage(ctx, link.ChatID, strings.TrimSpace(strings.Join(text, "\n")))
+	}
+	if err != nil {
+		return err
+	}
+	return s.repo.SaveWidgetMessage(ctx, link.ChatID, messageID, link.ID, kind)
 }
 
-func (s *Service) SendMailWidget(ctx context.Context, link sqlcgen.TelegramLink) error {
+func (s *Service) ApplyWidgetQuery(ctx context.Context, q WidgetQuery) error {
+	link, err := s.GetLink(ctx, q.FromID)
+	if err != nil {
+		return err
+	}
+	if link.ChatID != q.ChatID || q.ChatID != q.FromID {
+		return apperr.BadRequest("Действие доступно только в личном чате")
+	}
+	kind, err := s.repo.WidgetKind(ctx, q.ChatID, q.MessageID, link.ID)
+	if apperr.Is(err, "not_found") {
+		return apperr.BadRequest("Откройте новую карточку через /start")
+	}
+	if err != nil {
+		return err
+	}
 	ctx, p, err := s.principalFor(ctx, link)
 	if err != nil {
 		return err
 	}
-	mails, err := s.google.Unread(ctx, mustToken(ctx, s, p), 5, "")
-	if err != nil {
-		return err
+	if !p.Can(PermRead) {
+		return apperr.New(403, "forbidden", "Нет доступа к ассистенту")
 	}
-	_, err = s.sender.SendWidget(ctx, link.ChatID, mailWidgetHTML, "Непрочитанные письма", mailData(mails), true)
-	return err
-}
-
-func mustToken(ctx context.Context, s *Service, p *reqctx.Principal) string {
-	access, _, err := s.accountToken(ctx, p.UserID)
-	if err != nil {
-		return ""
+	action, arg, ok := strings.Cut(q.Data, ":")
+	if !ok || len(q.Data) > 64 {
+		return apperr.BadRequest("Неизвестное действие")
 	}
-	return access
-}
 
-// ---- handling widget button requests ----
-
-// HandleWidgetQuery performs the button action, updates the widget state and
-// answers the query. The authoritative state lives in the database.
-func (s *Service) HandleWidgetQuery(ctx context.Context, q WidgetQuery) {
-	answer := func(data string) { _ = s.sender.AnswerWidgetQuery(ctx, q.ID, data) }
-	link, err := s.repo.GetLink(ctx, q.FromID)
-	if err != nil {
-		answer("привяжите аккаунт: /start")
-		return
-	}
-	parts := strings.SplitN(q.Data, ":", 2)
-	if len(parts) != 2 {
-		answer("")
-		return
-	}
-	action, arg := parts[0], parts[1]
-	loc := s.location(ctx, link.UserID)
-
-	var newData string
+	filter := ""
+	page := 0
 	switch action {
-	case "done", "undo", "del":
+	case "open":
+		if kind != widgetMenu || arg == widgetMenu {
+			return apperr.BadRequest("Действие доступно из меню")
+		}
+		if arg == "app" {
+			return s.sender.SendWebApp(ctx, link.ChatID, s.webURL+"/mini-app/assistant")
+		}
+		return s.SendWidget(ctx, link, arg)
+	case "google":
+		if kind != widgetSettings || !p.Can(PermWrite) {
+			return apperr.New(403, "forbidden", "Нет права подключить Google")
+		}
+		url, err := s.TelegramGoogleURL(ctx, p)
+		if err != nil {
+			return err
+		}
+		return s.sender.SendMessage(ctx, link.ChatID, "Подключите Google по ссылке:\n"+url)
+	case "confirm_google":
+		if kind != widgetSettings || !p.Can(PermWrite) {
+			return apperr.New(403, "forbidden", "Нет права подключить Google")
+		}
 		id, err := uuid.Parse(arg)
 		if err != nil {
-			answer("")
-			return
+			return apperr.BadRequest("Откройте свежую карточку настроек")
 		}
-		it, err := s.repo.GetItem(ctx, id)
-		if err != nil || it.OwnerID != link.UserID {
-			answer("")
-			return
+		if err := s.confirmTelegramGoogle(ctx, p, id); err != nil {
+			return err
 		}
-		if action == "del" {
-			_ = s.repo.DeleteItem(ctx, id)
-		} else {
-			done := action == "done"
-			_, _ = s.repo.UpdateItem(ctx, ListItem{ID: id, Title: it.Title, Done: done})
+	case "page":
+		filter, arg, ok = strings.Cut(arg, ":")
+		page, err = strconv.Atoi(arg)
+		if !ok || err != nil || page < 0 {
+			return apperr.BadRequest("Недействительная страница")
 		}
-		items, _ := s.repo.ListItems(ctx, link.UserID, it.List, true)
-		newData = listData(ListTitle(it.List), items)
-	case "cancel":
+	case "done", "undo", "del", "cancel":
 		id, err := uuid.Parse(arg)
-		if err == nil {
-			_, _ = s.repo.CancelAlarm(ctx, id, link.UserID)
+		if err != nil {
+			return apperr.BadRequest("Недействительный идентификатор")
 		}
-		alarms, _ := s.repo.ListAlarmsByOwner(ctx, link.UserID)
-		newData = alarmsData(loc, alarms)
-	case "refresh":
-		switch arg {
-		case "events":
-			if ctx2, p, err := s.principalFor(ctx, link); err == nil {
-				if ev, err := s.listEvents(ctx2, p, "today", "both"); err == nil {
-					newData = eventsData(loc, ev)
+		if !p.Can(PermWrite) {
+			return apperr.New(403, "forbidden", "Нет права изменять данные")
+		}
+		if action == "cancel" && kind == widgetAlarms {
+			if err := s.CancelAlarm(ctx, p, id); err != nil {
+				return err
+			}
+		} else if action != "cancel" && lists[kind] {
+			item, err := s.loadItem(ctx, p, id, PermWrite)
+			if err != nil {
+				return err
+			}
+			if item.OwnerID != p.UserID || item.List != kind {
+				return apperr.NotFound("list item")
+			}
+			if action == "del" {
+				if err := s.DeleteItem(ctx, p, id); err != nil {
+					return err
+				}
+			} else if done := action == "done"; item.Done != done {
+				if _, err := s.UpdateItem(ctx, p, id, UpdateItemRequest{Done: &done}); err != nil {
+					return err
 				}
 			}
-		case "alarms":
-			alarms, _ := s.repo.ListAlarmsByOwner(ctx, link.UserID)
-			newData = alarmsData(loc, alarms)
-		case "mail":
-			if ctx2, p, err := s.principalFor(ctx, link); err == nil {
-				if mails, err := s.google.Unread(ctx2, mustToken(ctx2, s, p), 5, ""); err == nil {
-					newData = mailData(mails)
-				}
-			}
-		case "shopping", "todo":
-			items, _ := s.repo.ListItems(ctx, link.UserID, arg, true)
-			newData = listData(ListTitle(arg), items)
+		} else {
+			return apperr.BadRequest("Действие недоступно в этой карточке")
 		}
+	default:
+		return apperr.BadRequest("Неизвестное действие")
 	}
-	if newData != "" {
-		_ = s.sender.EditMessageWidgetData(ctx, q.ChatID, q.MessageID, newData)
+	card, err := s.buildWidget(ctx, p, kind, filter, page)
+	if err != nil {
+		return err
 	}
-	answer("")
+	data, err := card.data()
+	if err != nil {
+		return err
+	}
+	return s.sender.EditMessageWidgetData(ctx, q.ChatID, q.MessageID, data)
+}
+
+func (s *Service) AddTelegramItem(ctx context.Context, link sqlcgen.TelegramLink, updateID int64, list, title string) (bool, error) {
+	ctx, p, err := s.principalFor(ctx, link)
+	if err != nil {
+		return false, err
+	}
+	if !p.Can(PermWrite) {
+		return false, apperr.New(403, "forbidden", "Нет права изменять список")
+	}
+	req := CreateItemRequest{List: list, Title: title}
+	if errs := req.Validate(); len(errs) != 0 {
+		return false, apperr.Validation(errs)
+	}
+	item, created, err := s.repo.CreateItemForTelegramUpdate(ctx, updateID, p.UserID, req.List, req.Title)
+	if err == nil && created {
+		s.auditListAddition(ctx, item)
+	}
+	return created, err
+}
+
+func (s *Service) RenameTelegramItem(ctx context.Context, link sqlcgen.TelegramLink, id uuid.UUID, title string) error {
+	ctx, p, err := s.principalFor(ctx, link)
+	if err != nil {
+		return err
+	}
+	if !p.Can(PermWrite) {
+		return apperr.New(403, "forbidden", "Нет права изменять список")
+	}
+	req := UpdateItemRequest{Title: &title}
+	if errs := req.Validate(); len(errs) != 0 {
+		return apperr.Validation(errs)
+	}
+	_, err = s.UpdateItem(ctx, p, id, req)
+	return err
+}
+
+func (s *Service) AddTelegramAlarm(ctx context.Context, link sqlcgen.TelegramLink, when, message string) error {
+	ctx, p, err := s.principalFor(ctx, link)
+	if err != nil {
+		return err
+	}
+	if !p.Can(PermWrite) {
+		return apperr.New(403, "forbidden", "Нет права создавать будильники")
+	}
+	_, err = s.SetAlarm(ctx, p, SetAlarmRequest{Time: when, Label: message})
+	return err
+}
+
+func (s *Service) SearchTelegramMail(ctx context.Context, link sqlcgen.TelegramLink, query string) (string, error) {
+	ctx, p, err := s.principalFor(ctx, link)
+	if err != nil {
+		return "", err
+	}
+	if !p.Can(PermRead) {
+		return "", apperr.New(403, "forbidden", "Нет доступа к почте")
+	}
+	return s.UnreadMailText(ctx, p, 10, query)
 }

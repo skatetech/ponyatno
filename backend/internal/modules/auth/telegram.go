@@ -5,9 +5,12 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -74,12 +77,67 @@ func VerifyTelegramLogin(d TelegramLoginData, botToken string) error {
 	return nil
 }
 
+// VerifyTelegramMiniApp authenticates raw initData using Telegram's WebAppData HMAC.
+func VerifyTelegramMiniApp(raw, botToken string, now time.Time) (TelegramLoginData, error) {
+	return verifyTelegramMiniApp(raw, botToken, now, true)
+}
+
+func verifyTelegramMiniApp(raw, botToken string, now time.Time, checkAge bool) (TelegramLoginData, error) {
+	var user TelegramLoginData
+	if botToken == "" {
+		return user, apperr.Unavailable("telegram_login_disabled", "Telegram login is not configured")
+	}
+	values, err := url.ParseQuery(raw)
+	if err != nil || len(raw) > 8192 {
+		return user, apperr.BadRequest("invalid Telegram Mini App data")
+	}
+	var pairs []string
+	for key, values := range values {
+		if len(values) != 1 {
+			return user, apperr.BadRequest("duplicate Telegram Mini App field")
+		}
+		if key != "hash" {
+			pairs = append(pairs, key+"="+values[0])
+		}
+	}
+	sort.Strings(pairs)
+	keyMAC := hmac.New(sha256.New, []byte("WebAppData"))
+	keyMAC.Write([]byte(botToken))
+	dataMAC := hmac.New(sha256.New, keyMAC.Sum(nil))
+	dataMAC.Write([]byte(strings.Join(pairs, "\n")))
+	hash, err := hex.DecodeString(values.Get("hash"))
+	if err != nil || !hmac.Equal(hash, dataMAC.Sum(nil)) {
+		return user, apperr.Unauthorized("Telegram Mini App signature mismatch")
+	}
+	stamp, err := strconv.ParseInt(values.Get("auth_date"), 10, 64)
+	age := now.Sub(time.Unix(stamp, 0))
+	if err != nil || (checkAge && (age > 10*time.Minute || age < -30*time.Second)) {
+		return user, apperr.New(http.StatusUnauthorized, "telegram_init_expired", "Данные запуска Telegram истекли")
+	}
+	if err := json.Unmarshal([]byte(values.Get("user")), &user); err != nil || user.ID <= 0 {
+		return user, apperr.BadRequest("invalid Telegram Mini App user")
+	}
+	return user, nil
+}
+
 // TelegramLogin authenticates a Telegram user, creating/linking the app user on
 // first login, and issues a session. Admin role is granted to configured ids.
 func (s *Service) TelegramLogin(ctx context.Context, d TelegramLoginData, botToken string, adminIDs []int64, store TelegramStore) (*Session, error) {
 	if err := VerifyTelegramLogin(d, botToken); err != nil {
 		return nil, err
 	}
+	return s.telegramSession(ctx, d, adminIDs, store)
+}
+
+func (s *Service) TelegramMiniAppLogin(ctx context.Context, raw, botToken string, adminIDs []int64, store TelegramStore) (*Session, error) {
+	data, err := VerifyTelegramMiniApp(raw, botToken, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	return s.telegramSession(ctx, data, adminIDs, store)
+}
+
+func (s *Service) telegramSession(ctx context.Context, d TelegramLoginData, adminIDs []int64, store TelegramStore) (*Session, error) {
 	var user User
 	uid, err := store.UserIDByTelegram(ctx, d.ID)
 	switch {

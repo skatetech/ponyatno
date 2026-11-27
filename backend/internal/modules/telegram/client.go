@@ -179,9 +179,13 @@ func (c *Client) SendWidget(ctx context.Context, chatID int64, html, caption, ch
 
 // EditMessageWidgetData updates a widget's chat state (only the bot writes it).
 func (c *Client) EditMessageWidgetData(ctx context.Context, chatID, messageID int64, chatData string) error {
-	return c.call(ctx, "editMessageWidgetData", map[string]any{
+	err := c.call(ctx, "editMessageWidgetData", map[string]any{
 		"chat_id": chatID, "message_id": messageID, "chat_data": chatData,
 	}, nil)
+	if apperr.Is(err, "telegram_error") && strings.Contains(strings.ToLower(apperr.From(err).Message), "message is not modified") {
+		return nil
+	}
+	return err
 }
 
 // AnswerWidgetQuery answers a widget button request (within 15s).
@@ -191,4 +195,15 @@ func (c *Client) AnswerWidgetQuery(ctx context.Context, queryID, data string) er
 		payload["data"] = data
 	}
 	return c.call(ctx, "answerWidgetQuery", payload, nil)
+}
+
+// SendWebApp opens the assistant SPA as a Telegram Mini App from a private chat.
+func (c *Client) SendWebApp(ctx context.Context, chatID int64, target string) error {
+	return c.call(ctx, "sendMessage", map[string]any{
+		"chat_id": chatID,
+		"text":    "Приложение ассистента",
+		"reply_markup": map[string]any{"inline_keyboard": [][]map[string]any{
+			{{"text": "Открыть приложение", "web_app": map[string]string{"url": target}}},
+		}},
+	}, nil)
 }

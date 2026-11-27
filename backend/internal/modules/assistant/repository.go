@@ -2,9 +2,11 @@ package assistant
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"boilerplate/internal/platform/db"
@@ -12,9 +14,14 @@ import (
 	"boilerplate/internal/shared/apperr"
 )
 
-type PgRepository struct{ q *sqlcgen.Queries }
+type PgRepository struct {
+	pool *pgxpool.Pool
+	q    *sqlcgen.Queries
+}
 
-func NewRepository(pool *pgxpool.Pool) *PgRepository { return &PgRepository{q: sqlcgen.New(pool)} }
+func NewRepository(pool *pgxpool.Pool) *PgRepository {
+	return &PgRepository{pool: pool, q: sqlcgen.New(pool)}
+}
 
 func toItem(i sqlcgen.ListItem, err error) (ListItem, error) {
 	if db.IsNoRows(err) {
@@ -29,6 +36,22 @@ func toItem(i sqlcgen.ListItem, err error) (ListItem, error) {
 
 func (r *PgRepository) CreateItem(ctx context.Context, owner uuid.UUID, list, title string) (ListItem, error) {
 	return toItem(r.q.CreateListItem(ctx, sqlcgen.CreateListItemParams{OwnerID: owner, List: list, Title: title}))
+}
+
+func (r *PgRepository) CreateItemForTelegramUpdate(ctx context.Context, updateID int64, owner uuid.UUID, list, title string) (ListItem, bool, error) {
+	var item ListItem
+	var created bool
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		q := r.q.WithTx(tx)
+		n, err := q.ClaimTelegramUpdate(ctx, updateID)
+		if err != nil || n == 0 {
+			return err
+		}
+		item, err = toItem(q.CreateListItem(ctx, sqlcgen.CreateListItemParams{OwnerID: owner, List: list, Title: title}))
+		created = err == nil
+		return err
+	})
+	return item, created && err == nil, err
 }
 
 func (r *PgRepository) GetItem(ctx context.Context, id uuid.UUID) (ListItem, error) {
@@ -206,4 +229,99 @@ func (r *PgRepository) AdminUsers(ctx context.Context) ([]sqlcgen.AdminAssistant
 
 func (r *PgRepository) AdminStats(ctx context.Context) (sqlcgen.AdminAssistantStatsRow, error) {
 	return r.q.AdminAssistantStats(ctx)
+}
+
+func (r *PgRepository) SaveWidgetMessage(ctx context.Context, chatID, messageID int64, linkID uuid.UUID, kind string) error {
+	return r.q.SaveTelegramWidgetMessage(ctx, sqlcgen.SaveTelegramWidgetMessageParams{
+		ChatID: chatID, MessageID: messageID, LinkID: linkID, Kind: kind,
+	})
+}
+
+func (r *PgRepository) WidgetKind(ctx context.Context, chatID, messageID int64, linkID uuid.UUID) (string, error) {
+	kind, err := r.q.GetTelegramWidgetKind(ctx, sqlcgen.GetTelegramWidgetKindParams{
+		ChatID: chatID, MessageID: messageID, LinkID: linkID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", apperr.NotFound("telegram widget")
+	}
+	return kind, err
+}
+
+func (r *PgRepository) BindTelegramByCode(ctx context.Context, code string, userID uuid.UUID, tz string) (sqlcgen.TelegramLink, error) {
+	var link sqlcgen.TelegramLink
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		q := r.q.WithTx(tx)
+		if _, err := q.LockTelegramLinkOwner(ctx, userID); err != nil {
+			return err
+		}
+		code, err := q.ConsumeLinkCode(ctx, code)
+		if db.IsNoRows(err) {
+			return apperr.BadRequest("Код привязки недействителен или истёк")
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := q.GetTelegramLinkByUser(ctx, userID); err == nil {
+			return apperr.Conflict("telegram_already_linked", "У аккаунта уже есть привязка Telegram")
+		} else if !db.IsNoRows(err) {
+			return err
+		}
+		link, err = q.CreateTelegramLink(ctx, sqlcgen.CreateTelegramLinkParams{
+			TelegramUserID: code.TelegramUserID, ChatID: code.ChatID, UserID: userID, Timezone: tz,
+		})
+		if db.IsUnique(err) {
+			return apperr.Conflict("telegram_already_linked", "Этот Telegram уже привязан к аккаунту")
+		}
+		return err
+	})
+	return link, err
+}
+
+func (r *PgRepository) PendingOAuthState(ctx context.Context, state string, userID uuid.UUID) error {
+	_, err := r.q.GetPendingOAuthState(ctx, sqlcgen.GetPendingOAuthStateParams{State: state, UserID: userID})
+	if db.IsNoRows(err) {
+		return apperr.BadRequest("Ссылка подключения Google истекла")
+	}
+	return err
+}
+
+func (r *PgRepository) SavePendingTelegramGoogle(ctx context.Context, userID uuid.UUID, email string, refreshEnc []byte, expires time.Time) error {
+	return r.q.SavePendingTelegramGoogle(ctx, sqlcgen.SavePendingTelegramGoogleParams{
+		UserID: userID, Email: email, RefreshTokenEnc: refreshEnc, ExpiresAt: expires,
+	})
+}
+
+func (r *PgRepository) PendingTelegramGoogle(ctx context.Context, userID uuid.UUID) (string, uuid.UUID, error) {
+	row, err := r.q.PendingTelegramGoogle(ctx, userID)
+	if db.IsNoRows(err) {
+		return "", uuid.Nil, apperr.NotFound("Google connection")
+	}
+	return row.Email, row.ConfirmationID, err
+}
+
+func (r *PgRepository) ConfirmTelegramGoogle(ctx context.Context, userID, confirmationID uuid.UUID, scopes, work, family string) error {
+	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		q := r.q.WithTx(tx)
+		pending, err := q.TakePendingTelegramGoogle(ctx, sqlcgen.TakePendingTelegramGoogleParams{UserID: userID, ConfirmationID: confirmationID})
+		if db.IsNoRows(err) {
+			return apperr.NotFound("Google connection")
+		}
+		if err != nil {
+			return err
+		}
+		_, err = q.UpsertGoogleAccount(ctx, sqlcgen.UpsertGoogleAccountParams{
+			UserID: userID, Email: pending.Email, RefreshTokenEnc: pending.RefreshTokenEnc,
+			Scopes: scopes, WorkCalendarID: work, FamilyCalendarID: family,
+		})
+		return err
+	})
+}
+
+func (r *PgRepository) ClaimUpdate(ctx context.Context, updateID int64) (bool, error) {
+	n, err := r.q.ClaimTelegramUpdate(ctx, updateID)
+	return n == 1, err
+}
+
+func (r *PgRepository) CleanupTelegram(ctx context.Context) error {
+	return errors.Join(r.q.DeleteExpiredTelegramGoogle(ctx), r.q.DeleteOldTelegramUpdateReceipts(ctx))
 }

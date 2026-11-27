@@ -113,6 +113,18 @@ func (q *Queries) CancelAlarm(ctx context.Context, arg CancelAlarmParams) (int64
 	return result.RowsAffected(), nil
 }
 
+const claimTelegramUpdate = `-- name: ClaimTelegramUpdate :execrows
+INSERT INTO telegram_update_receipts (update_id) VALUES ($1) ON CONFLICT DO NOTHING
+`
+
+func (q *Queries) ClaimTelegramUpdate(ctx context.Context, updateID int64) (int64, error) {
+	result, err := q.db.Exec(ctx, claimTelegramUpdate, updateID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const consumeLinkCode = `-- name: ConsumeLinkCode :one
 DELETE FROM telegram_link_codes WHERE code = $1 AND expires_at > now() RETURNING code, telegram_user_id, chat_id, expires_at
 `
@@ -316,6 +328,15 @@ func (q *Queries) CreateTelegramLink(ctx context.Context, arg CreateTelegramLink
 	return i, err
 }
 
+const deleteExpiredTelegramGoogle = `-- name: DeleteExpiredTelegramGoogle :exec
+DELETE FROM telegram_google_pending WHERE expires_at <= now()
+`
+
+func (q *Queries) DeleteExpiredTelegramGoogle(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteExpiredTelegramGoogle)
+	return err
+}
+
 const deleteGoogleAccount = `-- name: DeleteGoogleAccount :execrows
 DELETE FROM google_accounts WHERE user_id = $1
 `
@@ -338,6 +359,15 @@ func (q *Queries) DeleteListItem(ctx context.Context, id uuid.UUID) (int64, erro
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteOldTelegramUpdateReceipts = `-- name: DeleteOldTelegramUpdateReceipts :exec
+DELETE FROM telegram_update_receipts WHERE started_at < now() - interval '2 days'
+`
+
+func (q *Queries) DeleteOldTelegramUpdateReceipts(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteOldTelegramUpdateReceipts)
+	return err
 }
 
 const deleteTelegramLink = `-- name: DeleteTelegramLink :execrows
@@ -425,6 +455,22 @@ func (q *Queries) GetListItem(ctx context.Context, id uuid.UUID) (ListItem, erro
 	return i, err
 }
 
+const getPendingOAuthState = `-- name: GetPendingOAuthState :one
+SELECT state FROM google_oauth_states WHERE state = $1 AND user_id = $2 AND expires_at > now()
+`
+
+type GetPendingOAuthStateParams struct {
+	State  string
+	UserID uuid.UUID
+}
+
+func (q *Queries) GetPendingOAuthState(ctx context.Context, arg GetPendingOAuthStateParams) (string, error) {
+	row := q.db.QueryRow(ctx, getPendingOAuthState, arg.State, arg.UserID)
+	var state string
+	err := row.Scan(&state)
+	return state, err
+}
+
 const getTelegramLink = `-- name: GetTelegramLink :one
 SELECT id, telegram_user_id, chat_id, user_id, conversation_id, timezone, created_at FROM telegram_links WHERE telegram_user_id = $1
 `
@@ -461,6 +507,24 @@ func (q *Queries) GetTelegramLinkByUser(ctx context.Context, userID uuid.UUID) (
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const getTelegramWidgetKind = `-- name: GetTelegramWidgetKind :one
+SELECT kind FROM telegram_widget_messages
+WHERE chat_id = $1 AND message_id = $2 AND link_id = $3
+`
+
+type GetTelegramWidgetKindParams struct {
+	ChatID    int64
+	MessageID int64
+	LinkID    uuid.UUID
+}
+
+func (q *Queries) GetTelegramWidgetKind(ctx context.Context, arg GetTelegramWidgetKindParams) (string, error) {
+	row := q.db.QueryRow(ctx, getTelegramWidgetKind, arg.ChatID, arg.MessageID, arg.LinkID)
+	var kind string
+	err := row.Scan(&kind)
+	return kind, err
 }
 
 const getUpdatesOffset = `-- name: GetUpdatesOffset :one
@@ -623,6 +687,17 @@ func (q *Queries) ListItemsByOwner(ctx context.Context, arg ListItemsByOwnerPara
 	return items, nil
 }
 
+const lockTelegramLinkOwner = `-- name: LockTelegramLinkOwner :one
+SELECT id FROM users WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockTelegramLinkOwner(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockTelegramLinkOwner, id)
+	var id_2 uuid.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
 const markAlarmFailed = `-- name: MarkAlarmFailed :exec
 UPDATE alarms SET status = 'failed' WHERE id = $1
 `
@@ -644,12 +719,75 @@ func (q *Queries) MarkAlarmSent(ctx context.Context, id uuid.UUID) (int64, error
 	return result.RowsAffected(), nil
 }
 
+const pendingTelegramGoogle = `-- name: PendingTelegramGoogle :one
+SELECT email, confirmation_id FROM telegram_google_pending WHERE user_id = $1 AND expires_at > now()
+`
+
+type PendingTelegramGoogleRow struct {
+	Email          string
+	ConfirmationID uuid.UUID
+}
+
+func (q *Queries) PendingTelegramGoogle(ctx context.Context, userID uuid.UUID) (PendingTelegramGoogleRow, error) {
+	row := q.db.QueryRow(ctx, pendingTelegramGoogle, userID)
+	var i PendingTelegramGoogleRow
+	err := row.Scan(&i.Email, &i.ConfirmationID)
+	return i, err
+}
+
 const revertAlarm = `-- name: RevertAlarm :exec
 UPDATE alarms SET status = 'scheduled', sent_at = NULL WHERE id = $1
 `
 
 func (q *Queries) RevertAlarm(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, revertAlarm, id)
+	return err
+}
+
+const savePendingTelegramGoogle = `-- name: SavePendingTelegramGoogle :exec
+INSERT INTO telegram_google_pending (user_id, email, refresh_token_enc, expires_at)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (user_id) DO UPDATE SET email = EXCLUDED.email,
+    refresh_token_enc = EXCLUDED.refresh_token_enc, expires_at = EXCLUDED.expires_at,
+    confirmation_id = gen_random_uuid()
+`
+
+type SavePendingTelegramGoogleParams struct {
+	UserID          uuid.UUID
+	Email           string
+	RefreshTokenEnc []byte
+	ExpiresAt       time.Time
+}
+
+func (q *Queries) SavePendingTelegramGoogle(ctx context.Context, arg SavePendingTelegramGoogleParams) error {
+	_, err := q.db.Exec(ctx, savePendingTelegramGoogle,
+		arg.UserID,
+		arg.Email,
+		arg.RefreshTokenEnc,
+		arg.ExpiresAt,
+	)
+	return err
+}
+
+const saveTelegramWidgetMessage = `-- name: SaveTelegramWidgetMessage :exec
+INSERT INTO telegram_widget_messages (chat_id, message_id, link_id, kind)
+VALUES ($1, $2, $3, $4)
+`
+
+type SaveTelegramWidgetMessageParams struct {
+	ChatID    int64
+	MessageID int64
+	LinkID    uuid.UUID
+	Kind      string
+}
+
+func (q *Queries) SaveTelegramWidgetMessage(ctx context.Context, arg SaveTelegramWidgetMessageParams) error {
+	_, err := q.db.Exec(ctx, saveTelegramWidgetMessage,
+		arg.ChatID,
+		arg.MessageID,
+		arg.LinkID,
+		arg.Kind,
+	)
 	return err
 }
 
@@ -688,6 +826,29 @@ UPDATE telegram_state SET updates_offset = $1 WHERE id
 func (q *Queries) SetUpdatesOffset(ctx context.Context, updatesOffset int64) error {
 	_, err := q.db.Exec(ctx, setUpdatesOffset, updatesOffset)
 	return err
+}
+
+const takePendingTelegramGoogle = `-- name: TakePendingTelegramGoogle :one
+DELETE FROM telegram_google_pending
+WHERE user_id = $1 AND confirmation_id = $2 AND expires_at > now() RETURNING user_id, confirmation_id, email, refresh_token_enc, expires_at
+`
+
+type TakePendingTelegramGoogleParams struct {
+	UserID         uuid.UUID
+	ConfirmationID uuid.UUID
+}
+
+func (q *Queries) TakePendingTelegramGoogle(ctx context.Context, arg TakePendingTelegramGoogleParams) (TelegramGooglePending, error) {
+	row := q.db.QueryRow(ctx, takePendingTelegramGoogle, arg.UserID, arg.ConfirmationID)
+	var i TelegramGooglePending
+	err := row.Scan(
+		&i.UserID,
+		&i.ConfirmationID,
+		&i.Email,
+		&i.RefreshTokenEnc,
+		&i.ExpiresAt,
+	)
+	return i, err
 }
 
 const updateListItem = `-- name: UpdateListItem :one

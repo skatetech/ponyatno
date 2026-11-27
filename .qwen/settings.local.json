@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(find . -type d -name node_modules -prune -o -type d -name .git -prune -o -type d -name dist -prune -o -type d -name tmp -prune -o -type d -name .next -prune -o -type d -print | head -120)",
+      "Bash(cd /Users/vees1de/repos/boilerplate-fullstack/frontend && cat vite.config.ts tsconfig.app.json eslint.config.js .env.example playwright.config.ts && echo \"=== agent-page head ===\" && head -80 src/features/agent/agent-page.tsx && wc -l src/features/agent/*.tsx src/features/agent/*.ts src/features/chat/*.tsx src/features/chat/*.ts)",
+      "Bash(cd /Users/vees1de/repos/boilerplate-fullstack/backend && cat db/migrations/*.sql db/queries/agent.sql)",
+      "Bash(cd /Users/vees1de/repos/boilerplate-fullstack/backend && cat internal/modules/mcp/service.go internal/modules/mcp/config.go)",
+      "Bash(cd /Users/vees1de/repos/boilerplate-fullstack/frontend && cat src/features/auth/api.ts | head -70 && echo \"=== guards ===\" && cat src/features/auth/guards.tsx | head -60 && echo \"=== features sizes ===\" && wc -l src/features/*/*.tsx src/features/*/*.ts 2>/dev/null | sort -rn | head -30 && echo \"=== test-results ===\" && ls test-results/ && echo \"=== i18n? ===\" && grep -ri \"i18n\\\\|intl\" src --include=\"*.ts*\" -l | head -3; ls src/shared/hooks src/shared/ui)",
+      "Bash(cd /Users/vees1de/repos/boilerplate-fullstack/backend && cat internal/modules/agent/service.go internal/modules/agent/runtime.go | head -500)",
+      "Bash(cd /Users/vees1de/repos/boilerplate-fullstack/backend && cat internal/modules/rag/store.go internal/modules/rag/chunker.go internal/modules/rag/extract.go && head -80 internal/modules/rag/service.go)",
+      "Bash(cd /Users/vees1de/repos/boilerplate-fullstack/backend && grep -rn 'TODO\\\\|FIXME\\\\|XXX\\\\|HACK' --include='*.go' internal cmd | grep -v _test | head -20; echo '---apperr---'; cat internal/shared/apperr/apperr.go internal/shared/reqctx/reqctx.go | head -150)",
+      "Bash(cd /Users/vees1de/repos/boilerplate-fullstack/backend && head -60 internal/integration/api_test.go internal/integration/agent_test.go internal/integration/env_test.go && wc -l internal/platform/config/config.go && grep -n 'secret\\\\|Secret\\\\|password\\\\|Password' internal/platform/config/config.go | head)",
+      "Bash(cd /Users/vees1de/repos/boilerplate-fullstack/backend && sed -n 85,344p internal/platform/config/config.go)",
+      "Bash(cd /Users/vees1de/repos/boilerplate-fullstack/backend && head -50 internal/platform/db/db.go internal/platform/cache/cache.go internal/platform/queue/queue.go internal/platform/pubsub/pubsub.go internal/platform/sse/sse.go internal/platform/breaker/breaker.go internal/platform/ratelimit/ratelimit.go internal/platform/lock/lock.go internal/platform/middleware/middleware.go internal/shared/tools/tools.go internal/shared/pagination/pagination.go internal/shared/perm/perm.go internal/shared/testutil/testutil.go internal/platform/redisx/redisx.go internal/platform/httpx/httpx.go)",
+      "Bash(cd /Users/vees1de/repos/boilerplate-fullstack/backend && sed -n 400,559p internal/modules/ai/service.go && echo '===handler===' && cat internal/modules/ai/handler.go)",
+      "Bash(cd /Users/vees1de/repos/boilerplate-fullstack/backend && sed -n 80,260p internal/modules/agent/runtime.go && echo '===executor===' && cat internal/modules/agent/executor.go)",
+      "Bash(cd /Users/vees1de/repos/boilerplate-fullstack/backend && grep -n 'func ' internal/modules/ai/provider_openai.go internal/modules/ai/provider_anthropic.go | head -40 && echo '===anthropic stream===' && grep -n 'Stream\\\\|stream' internal/modules/ai/provider_anthropic.go | head -15)",
+      "Bash(cd /Users/vees1de/repos/boilerplate-fullstack/backend && head -40 internal/modules/auth/routes.go internal/modules/items/routes.go internal/modules/agent/routes.go internal/modules/ai/routes.go internal/modules/mcp/handler.go && grep -c 'func Test' internal/modules/*/[a-z]*_test.go)",
+      "Bash(ssh:*)"
+    ]
+  }
+}
