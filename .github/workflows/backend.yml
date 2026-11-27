@@ -1,0 +1,46 @@
+name: backend
+on:
+  push:
+    branches: [main]
+    paths: ["backend/**", "mcp.json", "agent.json", "docs/openapi.yaml", ".github/workflows/backend.yml"]
+  pull_request:
+    paths: ["backend/**", "mcp.json", "agent.json", "docs/openapi.yaml", ".github/workflows/backend.yml"]
+
+concurrency:
+  group: backend-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: backend
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: backend/go.mod, cache-dependency-path: backend/go.sum }
+      - name: Format check
+        run: make fmt-check
+      - name: Generated code is up to date
+        run: |
+          go install github.com/sqlc-dev/sqlc/cmd/sqlc@latest
+          sqlc generate
+          git diff --exit-code -- internal/platform/db/sqlcgen
+      - run: go vet ./...
+      - uses: golangci/golangci-lint-action@v8
+        with: { working-directory: backend }
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: backend/go.mod, cache-dependency-path: backend/go.sum }
+      - name: Unit and handler tests
+        run: go test ./... -race -count=1 -coverprofile=coverage.out
+      - name: Coverage of services
+        run: go tool cover -func=coverage.out | tail -1
+      - name: Integration tests (testcontainers)
+        run: go test ./internal/integration/... -tags=integration -race -count=1 -timeout 10m

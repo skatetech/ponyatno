@@ -1,0 +1,117 @@
+# Production stack: Caddy (TLS, static frontend, edge limits) in front of N API
+# replicas, a separate worker, Postgres and Redis. Only Caddy publishes ports.
+#
+#   cp .env.example .env   # set DOMAIN, ACME_EMAIL, JWT_SECRET, POSTGRES_PASSWORD (required)
+#   docker compose -f docker-compose.prod.yml up -d --build --scale api=3
+#   docker compose -f docker-compose.prod.yml run --rm api seed \
+#       -admin-email you@example.com -admin-password '...'
+name: boilerplate-prod
+
+x-backend: &backend
+  build: ./backend
+  restart: unless-stopped
+  env_file: [.env]
+  environment: &backend-env
+    APP_ENV: production
+    DATABASE_URL: postgres://app:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/app?sslmode=disable
+    REDIS_URL: redis://redis:6379/0
+    JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET (openssl rand -hex 32)}
+    CORS_ORIGINS: https://${DOMAIN:?set DOMAIN}
+    COOKIE_SECURE: "true"
+    COOKIE_SAMESITE: lax
+    # Caddy (and Cloudflare behind it) live on private networks.
+    TRUSTED_PROXIES: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+    SEED_DEV_USERS: "false"
+    AUTO_MIGRATE: "false"
+    WORKER_EMBEDDED: "false"
+    FILES_DIR: /data/uploads
+    MCP_CONFIG: /app/mcp.json
+    AGENT_CONFIG: /app/agent.json
+  volumes:
+    - uploads:/data/uploads
+    - ./mcp.json:/app/mcp.json:ro
+    - ./agent.json:/app/agent.json:ro
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: app
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d app"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # One-shot: applies migrations before the replicas start.
+  migrate:
+    <<: *backend
+    restart: "no"
+    command: ["seed", "-migrate-only"]
+    environment:
+      <<: *backend-env
+      AUTO_MIGRATE: "true"
+
+  api:
+    <<: *backend
+    command: ["api"]
+    # No fixed ports or container_name: scale with --scale api=N.
+    expose: ["8080"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    deploy:
+      resources:
+        limits: { memory: 512M }
+
+  worker:
+    <<: *backend
+    command: ["worker"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8081/healthz >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  caddy:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.caddy
+    restart: unless-stopped
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL (Let's Encrypt contact)}
+      EDGE_RATE_PER_MIN: ${EDGE_RATE_PER_MIN:-600}
+    volumes: [caddy_data:/data, caddy_config:/config]
+    depends_on: [api]
+
+volumes:
+  pgdata:
+  redisdata:
+  uploads:
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,80 @@
+# Production stack for bims.su. The backend image is built locally and loaded
+# with `docker load` (no on-server build). nginx on the host terminates TLS and
+# proxies /api to 127.0.0.1:8080; database/redis ports are never published.
+# Run: docker compose -f docker-compose.prod.yml --env-file .env.production up -d
+name: assistant-prod
+
+x-backend: &backend
+  image: boilerplate-backend:prod
+  env_file: [.env.production]
+  environment: &backend-env
+    DATABASE_URL: postgres://app:${POSTGRES_PASSWORD}@postgres:5432/app?sslmode=disable
+    REDIS_URL: redis://redis:6379/0
+    FILES_DIR: /data/uploads
+    MCP_CONFIG: /app/mcp.json
+    AGENT_CONFIG: /app/agent.json
+  volumes:
+    - uploads:/data/uploads
+    - ./mcp.json:/app/mcp.json:ro
+    - ./agent.json:/app/agent.json:ro
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: app
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d app"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # One-shot migrations before any replica starts (ADR 0017).
+  migrate:
+    <<: *backend
+    command: ["seed", "-migrate-only"]
+    environment:
+      <<: *backend-env
+      AUTO_MIGRATE: "true"
+      SEED_DEV_USERS: "false"
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: "no"
+
+  api:
+    <<: *backend
+    command: ["api"]
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  worker:
+    <<: *backend
+    command: ["worker"]
+    environment:
+      <<: *backend-env
+      WORKER_EMBEDDED: "false"
+    depends_on:
+      api: { condition: service_healthy }
+
+volumes:
+  pgdata:
+  redisdata:
+  uploads:

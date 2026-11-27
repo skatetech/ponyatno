@@ -1,0 +1,48 @@
+name: e2e
+# Builds the images, starts the whole stack with Docker Compose and runs the
+# smoke script and the Playwright scenarios against it.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the stack
+        run: |
+          cp .env.example .env
+          docker compose --profile backend --profile frontend up -d --build --wait
+      - name: Smoke test
+        run: ./scripts/smoke.sh
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - name: Playwright
+        working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npx playwright test
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: frontend/playwright-report
+      - name: Logs on failure
+        if: failure()
+        run: docker compose --profile backend --profile frontend logs --tail=200
+  images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Production images build
+        run: |
+          printf 'DOMAIN=example.com\nACME_EMAIL=ci@example.com\nPOSTGRES_PASSWORD=ci\nJWT_SECRET=%s\n' "$(openssl rand -hex 32)" > ci.env
+          docker compose -f docker-compose.prod.yml --env-file ci.env build

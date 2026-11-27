@@ -1,0 +1,95 @@
+# Edge for production: TLS, compression, request limits, static frontend,
+# reverse proxy to the (scalable, stateless) API. See ADR 0012.
+{
+	email {$ACME_EMAIL}
+	# The rate_limit directive comes from the caddy-ratelimit plugin (see Dockerfile.caddy).
+	order rate_limit before reverse_proxy
+
+	servers {
+		# Addresses that may set X-Forwarded-For / CF-Connecting-IP: Cloudflare edge
+		# ranges plus private networks. Refresh from https://www.cloudflare.com/ips/
+		trusted_proxies static private_ranges 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22
+		client_ip_headers CF-Connecting-IP X-Forwarded-For
+		# Slowloris protection. No write timeout: SSE streams are long-lived.
+		timeouts {
+			read_header 10s
+			read_body 30s
+			idle 2m
+		}
+		max_header_size 16KB
+	}
+}
+
+{$DOMAIN:localhost} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	# Never expose metrics publicly; scrape the API container directly.
+	handle /metrics {
+		respond "not found" 404
+	}
+
+	handle /api/* {
+		# Per-IP ceiling at the edge, in front of the application limiters.
+		rate_limit {
+			zone api_per_ip {
+				key {client_ip}
+				events {$EDGE_RATE_PER_MIN:600}
+				window 1m
+			}
+		}
+		request_body {
+			max_size 12MB
+		}
+		reverse_proxy {
+			# Docker DNS returns every replica of `api`; re-resolved so
+			# `docker compose up --scale api=3` needs no config change.
+			dynamic a {
+				name api
+				port 8080
+				refresh 5s
+			}
+			lb_policy least_conn
+			lb_retries 2
+			lb_try_duration 3s
+			health_uri /healthz
+			health_interval 5s
+			health_timeout 2s
+			# SSE: no buffering, flush immediately.
+			flush_interval -1
+			transport http {
+				dial_timeout 3s
+				response_header_timeout 0
+			}
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+
+	handle /healthz {
+		reverse_proxy {
+			dynamic a {
+				name api
+				port 8080
+				refresh 5s
+			}
+		}
+	}
+
+	# Static frontend with SPA fallback.
+	handle {
+		root * /srv
+		@assets path /assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+		@html not path /assets/*
+		header @html Cache-Control "no-cache"
+		try_files {path} /index.html
+		file_server
+	}
+}

@@ -1,0 +1,13 @@
+# Overlay for load tests of the AI path: raises the per-user and per-IP limits
+# so concurrent chats are limited by the AI semaphore and SSE caps, not by the
+# rate limiter. Never use in production.
+#   docker compose -f docker-compose.yml -f docker-compose.load.yml --profile backend up -d api
+services:
+  api:
+    environment:
+      RATE_LIMIT_IP_PER_MIN: "1000000"
+      RATE_LIMIT_USER_PER_MIN: "1000000"
+      RATE_LIMIT_AI_PER_MIN: "1000000"
+      AI_DAILY_TOKEN_LIMIT: "1000000000"
+      MAX_SSE_PER_USER: "100"
+      AI_MAX_CONCURRENT: "8"

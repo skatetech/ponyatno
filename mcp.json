@@ -1,0 +1,36 @@
+{
+  "servers": [
+    {
+      "name": "demo",
+      "_comment": "Working example: a tiny stdio server built from backend/cmd/mcp-demo. Its tools need only ai:use, so every user sees them in chat. The server also has an 'env' tool that is NOT in allowedTools and therefore can never be called.",
+      "transport": "stdio",
+      "command": "mcp-demo",
+      "allowedTools": ["echo", "time", "add"],
+      "timeoutSeconds": 10,
+      "permission": "ai:use"
+    },
+    {
+      "name": "filesystem",
+      "_comment": "Example (disabled): a stdio server started with npx. Needs Node.js in the API container. Set \"disabled\": false to enable.",
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/data/uploads"],
+      "env": {},
+      "allowedTools": ["read_file", "list_directory"],
+      "timeoutSeconds": 20,
+      "permission": "mcp:execute",
+      "disabled": true
+    },
+    {
+      "name": "remote",
+      "_comment": "Example (disabled): a remote server over streamable HTTP. ${VARS} are expanded from the API process environment, so secrets stay out of this file.",
+      "transport": "http",
+      "url": "https://example.com/mcp",
+      "headers": { "Authorization": "Bearer ${REMOTE_MCP_TOKEN}" },
+      "allowedTools": [],
+      "timeoutSeconds": 30,
+      "permission": "mcp:execute",
+      "disabled": true
+    }
+  ]
+}
