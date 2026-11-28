@@ -244,3 +244,27 @@ func TestHandlerStream(t *testing.T) {
 		t.Fatalf("reattached stream: %v", names)
 	}
 }
+
+func TestResetOwnMemory(t *testing.T) {
+	e := newEnv(t, envOpt{})
+	for _, p := range []*reqctx.Principal{e.alice, e.bob} {
+		if _, _, err := e.svc.mem.Save(bgCtx, p, nil, "fact", "Учит испанский язык", 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := e.svc.mem.Propose(bgCtx, p, nil, "fact", "Изучает французский язык", 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := "/agent/memory"
+	testutil.Want(t, testutil.Do(t, e.router(nil), "DELETE", path, nil), 401)
+	testutil.Want(t, testutil.Do(t, e.router(reqctx.NewPrincipal(uuid.New(), "user@test.com")), "DELETE", path, nil), 403)
+	for range 2 {
+		testutil.Want(t, testutil.Do(t, e.router(e.alice), "DELETE", path, nil), 204)
+	}
+	for p, want := range map[*reqctx.Principal]int{e.alice: 0, e.bob: 2} {
+		page := testutil.Decode[pagination.Response[Memory]](t, testutil.Do(t, e.router(p), "GET", path, nil))
+		if len(page.Items) != want {
+			t.Fatalf("remaining entries: got %d, want %d", len(page.Items), want)
+		}
+	}
+}

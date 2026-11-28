@@ -70,7 +70,11 @@ async function rawFetch(url: string, init: RequestInit): Promise<Response> {
 
 // ---- refresh: one request at a time, everyone else awaits the same promise ----
 
-type TelegramWebApp = { initData: string; ready: () => void }
+type TelegramWebApp = { initData: string; ready: () => void; openLink: (url: string) => void }
+
+export function isMiniAppPath() {
+  return /^\/mini-app(?:\/|$)/.test(window.location.pathname)
+}
 
 export function telegramWebApp() {
   return (window as Window & { Telegram?: { WebApp?: TelegramWebApp } }).Telegram?.WebApp
@@ -81,6 +85,7 @@ let refreshing: Promise<string | null> | null = null
 async function doRefresh(): Promise<string | null> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const initData = telegramWebApp()?.initData
+    if (isMiniAppPath() && !initData) return null
     const endpoint = initData ? '/auth/telegram/mini-app/refresh' : '/auth/refresh'
     const res = await rawFetch(`${API_BASE}${endpoint}`, {
       method: 'POST',

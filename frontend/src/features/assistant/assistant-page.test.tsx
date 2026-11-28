@@ -44,7 +44,7 @@ describe('assistant page', () => {
       }),
     )
     renderApp('/assistant')
-    await userEvent.type(await screen.findByLabelText('Код привязки из /start'), 'abc')
+    await userEvent.type(await screen.findByLabelText('Код привязки из /link'), 'abc')
     await userEvent.click(screen.getByRole('button', { name: /Привязать/ }))
     expect(await screen.findByText('Telegram привязан')).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByRole('button', { name: /Привязать/ })).not.toBeInTheDocument())

@@ -325,3 +325,13 @@ func (r *PgRepository) ClaimUpdate(ctx context.Context, updateID int64) (bool, e
 func (r *PgRepository) CleanupTelegram(ctx context.Context) error {
 	return errors.Join(r.q.DeleteExpiredTelegramGoogle(ctx), r.q.DeleteOldTelegramUpdateReceipts(ctx))
 }
+
+func (r *PgRepository) SaveIMAP(ctx context.Context, account sqlcgen.SaveIMAPParams) error {
+	return r.q.SaveIMAP(ctx, account)
+}
+func (r *PgRepository) GetIMAP(ctx context.Context, user uuid.UUID) (sqlcgen.ImapAccount, error) {
+	return r.q.GetIMAP(ctx, user)
+}
+func (r *PgRepository) DeleteIMAP(ctx context.Context, user uuid.UUID) error {
+	return r.q.DeleteIMAP(ctx, user)
+}

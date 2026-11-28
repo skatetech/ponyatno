@@ -16,6 +16,9 @@ func (h *Handler) PublicRoutes(r chi.Router) {
 // Telegram bot tools); ownership is enforced in the service.
 func (h *Handler) Routes(r chi.Router) {
 	r.Route("/assistant", func(r chi.Router) {
+		r.With(middleware.RequirePermission(PermRead)).Get("/imap", httpx.H(h.imapAccount))
+		r.With(middleware.RequirePermission(PermWrite)).Put("/imap", httpx.H(h.imapAccount))
+		r.With(middleware.RequirePermission(PermWrite)).Delete("/imap", httpx.H(h.imapAccount))
 		r.With(middleware.RequirePermission(PermRead)).Get("/status", httpx.H(h.status))
 		r.With(middleware.RequirePermission(PermWrite)).Post("/link", httpx.H(h.link))
 		r.With(middleware.RequirePermission(PermWrite)).Get("/google/auth-url", httpx.H(h.googleAuthURL))

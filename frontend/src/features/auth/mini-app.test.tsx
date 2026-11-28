@@ -27,3 +27,22 @@ it('recovers an expired Telegram launch using the separate Mini App cookie endpo
   expect(ready).toHaveBeenCalledOnce()
   expect(refresh).toHaveBeenCalledWith({ init_data: 'signed-launch-data' })
 })
+
+it('requires signed launch data even when a browser refresh cookie exists', async () => {
+  window.history.pushState({}, '', '/mini-app/assistant')
+  const refresh = vi.fn()
+  try {
+    useAuthStore.setState({ status: 'loading', accessToken: null, user: null })
+    server.use(
+      http.post(`${API}/auth/refresh`, () => {
+        refresh()
+        return HttpResponse.json(tokenResponse(makeUser([]), 'browser-token'))
+      }),
+    )
+    renderHook(useBootstrapSession)
+    await waitFor(() => expect(useAuthStore.getState().status).toBe('guest'))
+    expect(refresh).not.toHaveBeenCalled()
+  } finally {
+    window.history.replaceState({}, '', '/')
+  }
+})

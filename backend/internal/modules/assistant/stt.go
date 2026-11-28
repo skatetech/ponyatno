@@ -8,6 +8,8 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"boilerplate/internal/platform/config"
@@ -50,12 +52,17 @@ func (s *STT) Transcribe(ctx context.Context, audio []byte, filename string) (st
 	if s.maxBytes > 0 && int64(len(audio)) > s.maxBytes {
 		return "", apperr.BadRequest("аудиосообщение слишком большое")
 	}
+	ext := strings.ToLower(filepath.Ext(filename))
+	ogg := ext == ".ogg" || ext == ".oga" || ext == ".opus"
 	switch s.provider {
 	case "yandex":
+		if !ogg {
+			return "", apperr.BadRequest("Для Yandex SpeechKit отправьте голосовое сообщение Telegram или файл Ogg Opus.")
+		}
 		return s.yandex(ctx, audio)
 	default: // routerai
 		text, err := s.routerai(ctx, audio, filename)
-		if err != nil && s.yandexKey != "" {
+		if err != nil && s.yandexKey != "" && ogg {
 			return s.yandex(ctx, audio)
 		}
 		return text, err

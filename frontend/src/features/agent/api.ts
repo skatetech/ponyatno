@@ -121,3 +121,11 @@ export function useReviewMemory() {
     onSettled: () => qc.invalidateQueries({ queryKey: ['agent', 'memory'] }),
   })
 }
+
+export function useResetMemory() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => api('/agent/memory', { method: 'DELETE' }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['agent', 'memory'] }),
+  })
+}

@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
+
 	"io"
 	"net/http"
 	"net/url"
@@ -19,7 +19,7 @@ import (
 	"boilerplate/internal/shared/apperr"
 )
 
-const maxCaptionLen = 1024
+const maxMessageLen = 4096
 
 // Client is a minimal Telegram Bot API client. Base is exported so tests can
 // point it at an httptest server. The token is never logged.
@@ -87,7 +87,7 @@ func (c *Client) call(ctx context.Context, method string, payload any, out any) 
 
 // GetUpdates long-polls for new message updates starting at offset.
 func (c *Client) GetUpdates(ctx context.Context, offset int64, timeoutSec int) ([]Update, error) {
-	payload := map[string]any{"timeout": timeoutSec, "allowed_updates": []string{"message", "widget_query"}}
+	payload := map[string]any{"timeout": timeoutSec, "allowed_updates": []string{"message"}}
 	if offset > 0 {
 		payload["offset"] = offset
 	}
@@ -98,18 +98,18 @@ func (c *Client) GetUpdates(ctx context.Context, offset int64, timeoutSec int) (
 	return updates, nil
 }
 
-// SendTextWidget keeps links and bot commands in the native Telegram caption.
-func (c *Client) SendTextWidget(ctx context.Context, chatID int64, title, text string) error {
+// SendMessage keeps links and bot commands in the native Telegram caption.
+func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) error {
 	if strings.TrimSpace(text) == "" {
 		text = "…"
 	}
-	heading := "<h3>" + html.EscapeString(title) + "</h3>"
+
 	sendCaptions := func(part string) error {
 		if strings.TrimSpace(part) == "" {
 			return nil
 		}
 		for _, caption := range splitCaptions(part) {
-			if _, err := c.SendWidget(ctx, chatID, heading, caption, "", false); err != nil {
+			if err := c.call(ctx, "sendMessage", map[string]any{"chat_id": chatID, "text": caption}, nil); err != nil {
 				return err
 			}
 		}
@@ -117,9 +117,9 @@ func (c *Client) SendTextWidget(ctx context.Context, chatID int64, title, text s
 	}
 	// A URL longer than one caption still needs a single, usable target.
 	start := 0
-	for _, match := range widgetURL.FindAllStringIndex(text, -1) {
+	for _, match := range messageURL.FindAllStringIndex(text, -1) {
 		target := text[match[0]:match[1]]
-		if len(target) <= maxCaptionLen || len(utf16.Encode([]rune(target))) <= maxCaptionLen {
+		if len(target) <= maxMessageLen || len(utf16.Encode([]rune(target))) <= maxMessageLen {
 			continue
 		}
 		u, err := url.Parse(target)
@@ -130,9 +130,9 @@ func (c *Client) SendTextWidget(ctx context.Context, chatID int64, title, text s
 			return err
 		}
 		const label = "Открыть ссылку"
-		err = c.call(ctx, "sendWidget", map[string]any{
-			"chat_id": chatID, "html": heading, "caption": label,
-			"caption_entities": []map[string]any{{"type": "text_link", "offset": 0, "length": len([]rune(label)), "url": target}},
+		err = c.call(ctx, "sendMessage", map[string]any{
+			"chat_id": chatID, "text": label,
+			"entities": []map[string]any{{"type": "text_link", "offset": 0, "length": len([]rune(label)), "url": target}},
 		}, nil)
 		if err != nil {
 			return err
@@ -142,7 +142,7 @@ func (c *Client) SendTextWidget(ctx context.Context, chatID int64, title, text s
 	return sendCaptions(text[start:])
 }
 
-var widgetURL = regexp.MustCompile(`(?i)https?://[^[:space:]<>"\x{00a0}]+`)
+var messageURL = regexp.MustCompile(`(?i)https?://[^[:space:]<>"\x{00a0}]+`)
 
 func splitCaptions(text string) []string {
 	var captions []string
@@ -150,7 +150,7 @@ func splitCaptions(text string) []string {
 		units, boundary, end := 0, 0, len(text)
 		for i, r := range text {
 			units += utf16.RuneLen(r)
-			if units > maxCaptionLen {
+			if units > maxMessageLen {
 				end = i
 				if boundary > 0 {
 					end = boundary
@@ -198,56 +198,20 @@ func (c *Client) DownloadFile(ctx context.Context, filePath string) ([]byte, err
 	if resp.StatusCode != http.StatusOK {
 		return nil, apperr.New(http.StatusBadGateway, "telegram_error", fmt.Sprintf("file download HTTP %d", resp.StatusCode))
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 20<<20+1))
-}
-
-// SendWidget sends an HTML widget (≤32KB raw / ≤4KB zlib). chatData is the
-// initial per-message state (≤1024 bytes). allowQueries lets buttons request.
-// Returns the sent message id (used to edit the widget state later).
-func (c *Client) SendWidget(ctx context.Context, chatID int64, html, caption, chatData string, allowQueries bool) (int64, error) {
-	payload := map[string]any{
-		"chat_id":       chatID,
-		"html":          html,
-		"caption":       caption,
-		"allow_queries": allowQueries,
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 20<<20+1))
+	if len(body) > 20<<20 {
+		return nil, apperr.BadRequest("Аудиосообщение слишком большое (лимит 20 МБ).")
 	}
-	if chatData != "" {
-		payload["chat_data"] = chatData
-	}
-	var msg Message
-	if err := c.call(ctx, "sendWidget", payload, &msg); err != nil {
-		return 0, err
-	}
-	return msg.MessageID, nil
-}
-
-// EditMessageWidgetData updates a widget's chat state (only the bot writes it).
-func (c *Client) EditMessageWidgetData(ctx context.Context, chatID, messageID int64, chatData string) error {
-	err := c.call(ctx, "editMessageWidgetData", map[string]any{
-		"chat_id": chatID, "message_id": messageID, "chat_data": chatData,
-	}, nil)
-	if apperr.Is(err, "telegram_error") && strings.Contains(strings.ToLower(apperr.From(err).Message), "message is not modified") {
-		return nil
-	}
-	return err
-}
-
-// AnswerWidgetQuery answers a widget button request (within 15s).
-func (c *Client) AnswerWidgetQuery(ctx context.Context, queryID, data string) error {
-	payload := map[string]any{"widget_query_id": queryID}
-	if data != "" {
-		payload["data"] = data
-	}
-	return c.call(ctx, "answerWidgetQuery", payload, nil)
+	return body, err
 }
 
 // SendWebApp opens the assistant SPA as a Telegram Mini App from a private chat.
 func (c *Client) SendWebApp(ctx context.Context, chatID int64, target string) error {
-	return c.call(ctx, "sendWidget", map[string]any{
+	return c.call(ctx, "sendMessage", map[string]any{
 		"chat_id": chatID,
-		"html":    "<h3>Подключение Google</h3>",
+		"text":    "Отправьте текст, голосовое сообщение или команду. /help — список команд. В настройках можно подключить почту и открыть память агента.",
 		"reply_markup": map[string]any{"inline_keyboard": [][]map[string]any{
-			{{"text": "Открыть приложение", "web_app": map[string]string{"url": target}}},
+			{{"text": "Настройки", "web_app": map[string]string{"url": target}}},
 		}},
 	}, nil)
 }

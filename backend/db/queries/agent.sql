@@ -325,3 +325,6 @@ LIMIT sqlc.arg('lim');
 
 -- name: DeleteExpiredAgentMemories :execrows
 DELETE FROM agent_memories WHERE expires_at IS NOT NULL AND expires_at < now();
+
+-- name: ResetMemory :exec
+DELETE FROM agent_memories WHERE user_id=$1;

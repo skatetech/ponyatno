@@ -46,21 +46,21 @@ func TestGetUpdates(t *testing.T) {
 	}
 }
 
-func TestTextWidgetCaptions(t *testing.T) {
+func TestPlainTextMessages(t *testing.T) {
 	var sent strings.Builder
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		caption, _ := body["caption"].(string)
-		if r.URL.Path != "/botTEST_TOKEN/sendWidget" || body["html"] != "<h3>&lt;Ответ&gt;</h3>" || body["allow_queries"] != false || caption == "" || len(utf16.Encode([]rune(caption))) > maxCaptionLen {
-			t.Errorf("invalid text widget: %s", r.URL.Path)
+		caption, _ := body["text"].(string)
+		if r.URL.Path != "/botTEST_TOKEN/sendMessage" || body["html"] != nil || caption == "" || len(utf16.Encode([]rune(caption))) > maxMessageLen {
+			t.Errorf("invalid text message: %s", r.URL.Path)
 		}
 		sent.WriteString(caption)
 		okResult(w, Message{})
 	})
 	for _, text := range []string{strings.Repeat("я", 5000), strings.Repeat("🍏", 513), strings.Repeat("а", 1000) + " https://example.org/длинная-ссылка", "<script> & текст", " "} {
 		sent.Reset()
-		if err := c.SendTextWidget(context.Background(), 1, "<Ответ>", text); err != nil {
+		if err := c.SendMessage(context.Background(), 1, text); err != nil {
 			t.Fatal(err)
 		}
 		if strings.TrimSpace(text) == "" {
@@ -73,31 +73,31 @@ func TestTextWidgetCaptions(t *testing.T) {
 }
 
 func TestLongURLRemainsClickable(t *testing.T) {
-	target := "https://example.org/?token=" + strings.Repeat("x", 1200)
+	target := "https://example.org/?token=" + strings.Repeat("x", 5000)
 	var captions []string
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			Caption  string
+			Text     string
 			Entities []struct {
 				Type, URL      string
 				Offset, Length int
-			} `json:"caption_entities"`
+			} `json:"entities"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		captions = append(captions, body.Caption)
-		if body.Caption == "Открыть ссылку" {
+		captions = append(captions, body.Text)
+		if body.Text == "Открыть ссылку" {
 			if len(body.Entities) != 1 {
 				t.Error("missing clickable link")
 			} else {
 				entity := body.Entities[0]
-				if entity.URL != target || entity.Type != "text_link" || entity.Offset != 0 || entity.Length != len([]rune(body.Caption)) {
+				if entity.URL != target || entity.Type != "text_link" || entity.Offset != 0 || entity.Length != len([]rune(body.Text)) {
 					t.Error("invalid link entity")
 				}
 			}
 		}
 		okResult(w, Message{})
 	})
-	if err := c.SendTextWidget(context.Background(), 1, "Ответ", "До "+target+" после"); err != nil {
+	if err := c.SendMessage(context.Background(), 1, "До "+target+" после"); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Join(captions, "") != "До Открыть ссылку после" {
@@ -105,11 +105,11 @@ func TestLongURLRemainsClickable(t *testing.T) {
 	}
 }
 
-func TestMiniAppWidget(t *testing.T) {
+func TestSettingsButton(t *testing.T) {
 	const target = "https://example.org/mini-app/assistant"
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			HTML   string
+			Text   string
 			Markup struct {
 				Keyboard [][]struct {
 					WebApp struct{ URL string } `json:"web_app"`
@@ -118,8 +118,8 @@ func TestMiniAppWidget(t *testing.T) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		keys := body.Markup.Keyboard
-		if r.URL.Path != "/botTEST_TOKEN/sendWidget" || body.HTML == "" || len(keys) != 1 || len(keys[0]) != 1 || keys[0][0].WebApp.URL != target {
-			t.Error("missing Mini App widget button")
+		if r.URL.Path != "/botTEST_TOKEN/sendMessage" || body.Text == "" || len(keys) != 1 || len(keys[0]) != 1 || keys[0][0].WebApp.URL != target {
+			t.Error("missing Mini App button")
 		}
 		okResult(w, Message{})
 	})
@@ -156,7 +156,7 @@ func TestAPIError(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(envelope{OK: false, Description: "Bad Request: chat not found"})
 	})
-	err := c.SendTextWidget(context.Background(), 1, "Ответ", "x")
+	err := c.SendMessage(context.Background(), 1, "x")
 	if err == nil || !strings.Contains(err.Error(), "chat not found") {
 		t.Fatalf("expected telegram error, got %v", err)
 	}
@@ -183,16 +183,5 @@ func TestTokenNeverLeaksInErrors(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "SECRET_TOKEN_123") {
 		t.Fatalf("bot token leaked into error: %v", err)
-	}
-}
-
-func TestUnchangedWidgetEditSucceeds(t *testing.T) {
-	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`{"ok":false,"description":"Bad Request: message is not modified"}`))
-	})
-	if err := client.EditMessageWidgetData(context.Background(), 7, 10, "{}"); err != nil {
-		t.Fatal(err)
 	}
 }

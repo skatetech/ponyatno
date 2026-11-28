@@ -10,7 +10,6 @@ import { Input } from '@/shared/ui/input'
 import { Field } from '@/shared/ui/label'
 import { Spinner } from '@/shared/ui/states'
 import { useLogin, useRegister } from './api'
-import { TelegramLoginButton } from './telegram-login'
 
 const loginSchema = z.object({
   email: z.string().min(1, 'Введите email').email('Некорректный email'),
@@ -121,10 +120,7 @@ export function LoginPage() {
           {formState.isSubmitting && <Spinner />} Войти
         </Button>
       </form>
-      <div className="mt-4 grid gap-2">
-        <p className="text-center text-xs text-muted-foreground">или войдите через Telegram</p>
-        <TelegramLoginButton />
-      </div>
+
     </AuthShell>
   )
 }

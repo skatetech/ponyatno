@@ -39,6 +39,7 @@ const (
 // Repository is the persistence boundary of the agent (Postgres is the
 // source of truth; tests use an in-memory fake).
 type Repository interface {
+	ResetMemory(context.Context, uuid.UUID) error
 	CreateConversation(ctx context.Context, userID uuid.UUID, title string) (Conversation, error)
 	GetConversation(ctx context.Context, id uuid.UUID) (Conversation, error)
 	ListConversations(ctx context.Context, userID uuid.UUID, pg pagination.Params) ([]Conversation, int64, error)
@@ -708,4 +709,8 @@ func (r *PgRepository) SearchMemories(ctx context.Context, userID uuid.UUID, tsq
 
 func (r *PgRepository) DeleteExpiredMemories(ctx context.Context) (int64, error) {
 	return r.q.DeleteExpiredAgentMemories(ctx)
+}
+
+func (r *PgRepository) ResetMemory(ctx context.Context, user uuid.UUID) error {
+	return r.q.ResetMemory(ctx, user)
 }

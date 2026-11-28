@@ -90,3 +90,10 @@ func TestSTTYandex(t *testing.T) {
 		t.Fatalf("%q %v", text, err)
 	}
 }
+
+func TestYandexRejectsUnsupportedFileFormat(t *testing.T) {
+	s := NewSTT(config.STTConfig{Provider: "yandex"})
+	if _, err := s.Transcribe(context.Background(), []byte("MP3"), "audio.mp3"); err == nil || !strings.Contains(err.Error(), "Ogg Opus") {
+		t.Fatalf("format error: %v", err)
+	}
+}

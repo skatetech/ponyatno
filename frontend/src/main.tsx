@@ -6,7 +6,9 @@ import { Providers } from '@/app/providers'
 import { AppRoutes } from '@/app/router'
 import './index.css'
 
-const miniApp = window.location.pathname === '/mini-app' || window.location.pathname.startsWith('/mini-app/')
+import { isMiniAppPath } from '@/shared/api/client'
+
+const miniApp = isMiniAppPath()
 async function start() {
   if (miniApp) {
     const sdk = document.createElement('script')

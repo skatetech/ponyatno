@@ -179,6 +179,13 @@ type GoogleOauthState struct {
 	ExpiresAt time.Time
 }
 
+type ImapAccount struct {
+	UserID      uuid.UUID
+	Provider    string
+	Email       string
+	PasswordEnc []byte
+}
+
 type Item struct {
 	ID          uuid.UUID
 	OwnerID     uuid.UUID

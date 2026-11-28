@@ -349,6 +349,15 @@ func (q *Queries) DeleteGoogleAccount(ctx context.Context, userID uuid.UUID) (in
 	return result.RowsAffected(), nil
 }
 
+const deleteIMAP = `-- name: DeleteIMAP :exec
+DELETE FROM imap_accounts WHERE user_id=$1
+`
+
+func (q *Queries) DeleteIMAP(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteIMAP, userID)
+	return err
+}
+
 const deleteListItem = `-- name: DeleteListItem :execrows
 DELETE FROM list_items WHERE id = $1
 `
@@ -432,6 +441,22 @@ func (q *Queries) GetGoogleAccount(ctx context.Context, userID uuid.UUID) (Googl
 		&i.FamilyCalendarID,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getIMAP = `-- name: GetIMAP :one
+SELECT user_id, provider, email, password_enc FROM imap_accounts WHERE user_id=$1
+`
+
+func (q *Queries) GetIMAP(ctx context.Context, userID uuid.UUID) (ImapAccount, error) {
+	row := q.db.QueryRow(ctx, getIMAP, userID)
+	var i ImapAccount
+	err := row.Scan(
+		&i.UserID,
+		&i.Provider,
+		&i.Email,
+		&i.PasswordEnc,
 	)
 	return i, err
 }
@@ -741,6 +766,28 @@ UPDATE alarms SET status = 'scheduled', sent_at = NULL WHERE id = $1
 
 func (q *Queries) RevertAlarm(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, revertAlarm, id)
+	return err
+}
+
+const saveIMAP = `-- name: SaveIMAP :exec
+INSERT INTO imap_accounts(user_id,provider,email,password_enc) VALUES ($1,$2,$3,$4)
+ON CONFLICT(user_id) DO UPDATE SET provider=excluded.provider,email=excluded.email,password_enc=excluded.password_enc
+`
+
+type SaveIMAPParams struct {
+	UserID      uuid.UUID
+	Provider    string
+	Email       string
+	PasswordEnc []byte
+}
+
+func (q *Queries) SaveIMAP(ctx context.Context, arg SaveIMAPParams) error {
+	_, err := q.db.Exec(ctx, saveIMAP,
+		arg.UserID,
+		arg.Provider,
+		arg.Email,
+		arg.PasswordEnc,
+	)
 	return err
 }
 

@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"github.com/jackc/pgx/v5"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -191,4 +192,8 @@ func TestGoogleAuthURLAndCallbackState(t *testing.T) {
 	if _, err := svc2.GoogleAuthURL(context.Background(), p); !apperr.Is(err, "google_not_configured") {
 		t.Fatalf("disabled: %v", err)
 	}
+}
+
+func (r *googleRepo) GetIMAP(context.Context, uuid.UUID) (sqlcgen.ImapAccount, error) {
+	return sqlcgen.ImapAccount{}, pgx.ErrNoRows
 }

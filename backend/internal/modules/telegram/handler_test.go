@@ -68,10 +68,10 @@ func setupHandler(t *testing.T, repo *fakeRepo, answer string) (*MessageHandler,
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		if r.URL.Path != "/botTEST_TOKEN/sendChatAction" {
-			if r.URL.Path != "/botTEST_TOKEN/sendWidget" {
+			if r.URL.Path != "/botTEST_TOKEN/sendMessage" {
 				t.Errorf("unexpected method %s", r.URL.Path)
 			}
-			txt, _ := body["caption"].(string)
+			txt, _ := body["text"].(string)
 			mu.Lock()
 			sent = append(sent, txt)
 			mu.Unlock()
@@ -85,10 +85,10 @@ func TestStartCreatesLink(t *testing.T) {
 	repo := &fakeRepo{}
 	h, sent := setupHandler(t, repo, "")
 	_ = h.Handle(context.Background(), Update{UpdateID: 1, Message: &Message{Text: "/start", From: &User{ID: 100}, Chat: Chat{ID: 100}}})
-	if repo.code == "" {
-		t.Fatal("expected a link code to be created")
+	if repo.code != "" {
+		t.Fatal("unexpected link code")
 	}
-	if len(*sent) != 1 || !strings.Contains((*sent)[0], "/assistant?code=") {
+	if len(*sent) != 1 || !strings.Contains((*sent)[0], "настройках") {
 		t.Fatalf("start reply: %v", *sent)
 	}
 }
@@ -126,5 +126,27 @@ func TestGroupChatIgnored(t *testing.T) {
 	_ = h.Handle(context.Background(), Update{UpdateID: 1, Message: &Message{Text: "какие планы?", From: &User{ID: 100}, Chat: Chat{ID: -100, Type: "group"}}})
 	if len(*sent) != 0 {
 		t.Fatalf("personal data must not be posted to groups: %v", *sent)
+	}
+}
+
+func TestLinkCodeForExistingWebAccount(t *testing.T) {
+	repo := &fakeRepo{}
+	h, sent := setupHandler(t, repo, "")
+	err := h.Handle(context.Background(), Update{Message: &Message{Text: "/link", From: &User{ID: 1}, Chat: Chat{ID: 1, Type: "private"}}})
+	if err != nil || repo.code == "" || len(*sent) != 1 || !strings.Contains((*sent)[0], repo.code) {
+		t.Fatalf("link command: %v %v", *sent, err)
+	}
+}
+
+func TestBothAudioInputsRespectSizeLimit(t *testing.T) {
+	for _, field := range []string{"voice", "audio"} {
+		var update Update
+		if err := json.Unmarshal([]byte(`{"message":{"from":{"id":1},"chat":{"id":1,"type":"private"},"`+field+`":{"file_id":"test","file_size":20971521}}}`), &update); err != nil {
+			t.Fatal(err)
+		}
+		h, sent := setupHandler(t, &fakeRepo{link: &sqlcgen.TelegramLink{TelegramUserID: 1, ChatID: 1}}, "")
+		if err := h.Handle(context.Background(), update); err != nil || len(*sent) != 1 || !strings.Contains((*sent)[0], "20 МБ") {
+			t.Fatalf("%s: %v %v", field, *sent, err)
+		}
 	}
 }

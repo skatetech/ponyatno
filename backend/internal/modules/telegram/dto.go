@@ -3,38 +3,19 @@
 // domain (which runs the LLM agent) and never talks to the LLM itself.
 package telegram
 
-// Update is a minimal getUpdates result (message and widget_query updates).
+// Update is a minimal getUpdates result for message updates.
 type Update struct {
-	UpdateID    int64        `json:"update_id"`
-	Message     *Message     `json:"message"`
-	WidgetQuery *WidgetQuery `json:"widget_query"`
+	UpdateID int64    `json:"update_id"`
+	Message  *Message `json:"message"`
 }
 
 type Message struct {
-	MessageID int64   `json:"message_id"`
-	From      *User   `json:"from"`
-	Chat      Chat    `json:"chat"`
-	Text      string  `json:"text"`
-	Voice     *Voice  `json:"voice"`
-	Widget    *Widget `json:"widget"`
-}
-
-// Widget is the widget object returned by sendWidget.
-type Widget struct {
-	ID       string `json:"id"`
-	HTML     string `json:"html"`
-	ChatData string `json:"chat_data"`
-}
-
-// WidgetQuery is a tap on a widget button (TelegramWidget.request).
-type WidgetQuery struct {
-	ID           string `json:"id"`
-	From         User   `json:"from"`
-	Chat         Chat   `json:"chat"`
-	MessageID    int64  `json:"message_id"`
-	Data         string `json:"data"`
-	WidgetID     string `json:"widget_id"`
-	ChatInstance string `json:"chat_instance"`
+	MessageID int64  `json:"message_id"`
+	From      *User  `json:"from"`
+	Chat      Chat   `json:"chat"`
+	Text      string `json:"text"`
+	Voice     *Voice `json:"voice"`
+	Audio     *Voice `json:"audio"`
 }
 
 type User struct {

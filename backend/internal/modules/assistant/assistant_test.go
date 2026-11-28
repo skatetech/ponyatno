@@ -240,3 +240,15 @@ func TestHTTPAdminGuards(t *testing.T) {
 	// unauthenticated → 401.
 	testutil.Want(t, testutil.Do(t, e.router(nil), "GET", "/assistant/admin/users", nil), http.StatusUnauthorized)
 }
+
+func TestIMAPConnectionValidationAndPermissions(t *testing.T) {
+	e := newEnv()
+	path := "/assistant/imap"
+	for _, method := range []string{"GET", "PUT", "DELETE"} {
+		testutil.Want(t, testutil.Do(t, e.router(nil), method, path, nil), 401)
+		testutil.Want(t, testutil.Do(t, e.router(reqctx.NewPrincipal(uuid.New(), "x@test.org")), method, path, nil), 403)
+	}
+	for _, body := range []imapLogin{{"localhost", "user@example.org", "test"}, {"google", "bad", "test"}, {"yandex", "user@example.org", ""}} {
+		testutil.Want(t, testutil.Do(t, e.router(e.alice), "PUT", path, body), 400)
+	}
+}

@@ -5,14 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
+
 	"strings"
 	"time"
 
-	"boilerplate/internal/modules/assistant"
 	"boilerplate/internal/platform/lock"
 	"boilerplate/internal/platform/queue"
-	"boilerplate/internal/shared/apperr"
 )
 
 const taskUpdate = "telegram.update"
@@ -36,18 +34,8 @@ func RegisterUpdates(q queue.Queue, registry *queue.Registry, handler *MessageHa
 }
 
 func (d *updateDelivery) Accept(ctx context.Context, update Update) error {
-	lane := queue.Default
-	if update.WidgetQuery == nil && (update.Message == nil || update.Message.Chat.Type != "private") {
+	if update.Message == nil || update.Message.Chat.Type != "private" {
 		return nil
-	}
-	if widget := update.WidgetQuery; widget != nil {
-		if widget.Chat.Type != "private" || widget.Chat.ID != widget.From.ID {
-			d.answer(ctx, widget.ID, "Откройте личный чат с ботом")
-			return nil
-		}
-		if widget.Data != "open:mail" && widget.Data != "open:events" && len(widget.Data) <= 64 {
-			lane = queue.Critical
-		}
 	}
 	payload, err := json.Marshal(update)
 	if err != nil {
@@ -55,27 +43,12 @@ func (d *updateDelivery) Accept(ctx context.Context, update Update) error {
 	}
 	// The retained task ID deduplicates delivery if persisting the polling offset fails.
 	_, err = d.queue.Enqueue(ctx, queue.Task{Type: taskUpdate, Payload: payload},
-		queue.Key(fmt.Sprintf("telegram-update-%d", update.UpdateID)), queue.InQueue(lane),
+		queue.Key(fmt.Sprintf("telegram-update-%d", update.UpdateID)), queue.InQueue(queue.Default),
 		queue.MaxRetry(8), queue.Timeout(4*time.Minute))
 	if errors.Is(err, queue.ErrDuplicate) {
 		err = nil
 	}
-	if widget := update.WidgetQuery; widget != nil {
-		if err != nil {
-			d.answer(ctx, widget.ID, "Обработка временно недоступна. Нажмите ещё раз.")
-			return nil
-		}
-		d.answer(ctx, widget.ID, "Принято")
-	}
 	return err
-}
-
-func (d *updateDelivery) answer(ctx context.Context, id, message string) {
-	answerCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	if err := d.handler.client.AnswerWidgetQuery(answerCtx, id, message); err != nil {
-		slog.Warn("telegram: widget answer failed", "code", apperr.From(err).Code)
-	}
 }
 
 func (d *updateDelivery) run(ctx context.Context, payload []byte) error {
@@ -83,22 +56,10 @@ func (d *updateDelivery) run(ctx context.Context, payload []byte) error {
 	if err := json.Unmarshal(payload, &update); err != nil {
 		return fmt.Errorf("%w: invalid Telegram update", queue.ErrSkipRetry)
 	}
-	if widget := update.WidgetQuery; widget != nil {
-		key := fmt.Sprintf("telegram:widget:%d:%d", widget.Chat.ID, widget.MessageID)
-		return d.runOnce(ctx, key, update.UpdateID, func(ctx context.Context) {
-			err := d.handler.svc.ApplyWidgetQuery(ctx, assistant.WidgetQuery{
-				FromID: widget.From.ID, ChatID: widget.Chat.ID, MessageID: widget.MessageID, Data: widget.Data,
-			})
-			if err != nil {
-				d.handler.send(ctx, widget.Chat.ID, "Карточка: "+apperr.From(err).Message)
-			}
-		})
-	}
 	if update.Message == nil {
 		return nil
 	}
-	// Keep a user's conversation updates from racing each other. Widgets have
-	// their own lane and never acquire this lock.
+	// Serialize each private conversation.
 	key := fmt.Sprintf("telegram:message:%d", update.Message.Chat.ID)
 	switch command(strings.TrimSpace(update.Message.Text)) {
 	case "/buy", "/task":

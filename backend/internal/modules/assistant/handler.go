@@ -127,11 +127,13 @@ func (h *Handler) googleAuthURL(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	prefix := ""
- if r.URL.Query().Get("client") == "mini-app" {
-   if h.svc.botUsername == "" { return apperr.Unavailable("telegram_not_configured", "TELEGRAM_BOT_USERNAME не задан") }
-   prefix = "mini-"
- }
- url, err := h.svc.googleAuthURL(r.Context(), p, prefix)
+	if r.URL.Query().Get("client") == "mini-app" {
+		if h.svc.botUsername == "" {
+			return apperr.Unavailable("telegram_not_configured", "TELEGRAM_BOT_USERNAME не задан")
+		}
+		prefix = "mini-"
+	}
+	url, err := h.svc.googleAuthURL(r.Context(), p, prefix)
 	if err != nil {
 		return err
 	}
@@ -178,8 +180,8 @@ func telegramGoogleCookie(state string) string {
 func (h *Handler) googleCallback(w http.ResponseWriter, r *http.Request) error {
 	q := r.URL.Query()
 	w.Header().Set("Cache-Control", "no-store")
- w.Header().Set("Referrer-Policy", "no-referrer")
- if strings.HasPrefix(q.Get("state"), "tg-") {
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	if strings.HasPrefix(q.Get("state"), "tg-") {
 		name := telegramGoogleCookie(q.Get("state"))
 		cookie, err := r.Cookie(name)
 		if name == "" || err != nil || h.svc.tokenKey == "" ||
@@ -189,7 +191,7 @@ func (h *Handler) googleCallback(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	id, err := h.svc.GoogleCallback(r.Context(), q.Get("code"), q.Get("state"))
- if err != nil {
+	if err != nil {
 		http.Error(w, "Не удалось подключить Google. Откройте /app в Telegram и повторите подключение.", http.StatusBadRequest)
 		return nil
 	}

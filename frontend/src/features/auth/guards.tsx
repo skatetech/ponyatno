@@ -1,5 +1,6 @@
 import { ShieldAlert } from 'lucide-react'
 import { Link, Navigate, Outlet, useLocation } from 'react-router'
+import { isMiniAppPath } from '@/shared/api/client'
 import { Button } from '@/shared/ui/button'
 import { FullPageLoader } from '@/shared/ui/states'
 import { useCan } from './permissions'
@@ -10,6 +11,13 @@ export function RequireAuth() {
   const status = useAuthStore((s) => s.status)
   const location = useLocation()
   if (status === 'loading') return <FullPageLoader />
+  if (status === 'guest' && isMiniAppPath())
+    return (
+      <p role="alert" className="p-6">
+        Не удалось подтвердить вход через Telegram. Закройте приложение и снова нажмите «Настройки» в личном
+        чате с ботом.
+      </p>
+    )
   if (status === 'guest')
     return <Navigate to="/login" replace state={{ from: location.pathname + location.search }} />
   return <Outlet />

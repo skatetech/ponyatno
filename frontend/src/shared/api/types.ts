@@ -62,3 +62,6 @@ export type AgentEvent = S['AgentEvent']
 export type AgentMemory = S['AgentMemory']
 export type AgentConfig = S['AgentConfig']
 export type AgentToolInfo = S['AgentToolInfo']
+
+export type ImapLogin = S['ImapLogin']
+export type ImapStatus = S['ImapStatus']

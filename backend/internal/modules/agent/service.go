@@ -442,3 +442,11 @@ func (s *Service) ConfigView(p *reqctx.Principal) ConfigView {
 	}
 	return view
 }
+
+func (s *Service) ResetMemory(ctx context.Context, p *reqctx.Principal) error {
+	if err := s.repo.ResetMemory(ctx, p.UserID); err != nil {
+		return err
+	}
+	s.audit.Record(ctx, audit.Event{Action: "agent.memory.reset", ResourceType: "agent_memory", ResourceID: p.UserID.String()})
+	return nil
+}

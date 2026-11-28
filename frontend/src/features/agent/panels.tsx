@@ -6,7 +6,7 @@ import { Badge } from '@/shared/ui/badge'
 import { Button } from '@/shared/ui/button'
 import { Input } from '@/shared/ui/input'
 import { EmptyState, ErrorState, LoadingState } from '@/shared/ui/states'
-import { useAgentConfig, useDeleteMemory, useMemory, useReviewMemory } from './api'
+import { useAgentConfig, useDeleteMemory, useMemory, useReviewMemory, useResetMemory } from './api'
 
 const sourceLabels: Record<string, string> = { builtin: 'встроенный', local: 'приложение', mcp: 'MCP' }
 const kindLabels: Record<string, string> = { fact: 'факт', preference: 'предпочтение', context: 'контекст' }
@@ -82,6 +82,8 @@ export function MemoryPanel() {
   const [q, setQ] = useState('')
   const memory = useMemory(q.trim())
   const review = useReviewMemory()
+  const reset = useResetMemory()
+  const [confirm, setConfirm] = useState(false)
   const remove = useDeleteMemory()
   return (
     <div className="grid gap-3 text-sm" data-testid="agent-memory">
@@ -90,6 +92,33 @@ export function MemoryPanel() {
         предложенные агентом, попадают в подсказки только после вашего подтверждения. Вы можете удалить любую
         запись.
       </p>
+      {confirm ? (
+        <div className="grid gap-2" role="group" aria-label="Подтверждение сброса памяти">
+          <p>Удалить все записи и предложения из долговременной памяти? Восстановить их будет нельзя.</p>
+          <Button
+            variant="destructive"
+            disabled={reset.isPending}
+            onClick={() =>
+              reset.mutate(undefined, {
+                onSuccess: () => {
+                  setConfirm(false)
+                  toast.success('Память очищена')
+                },
+                onError: (e) => toast.error(errorMessage(e)),
+              })
+            }
+          >
+            Удалить всю память
+          </Button>
+          <Button variant="outline" disabled={reset.isPending} onClick={() => setConfirm(false)}>
+            Отмена
+          </Button>
+        </div>
+      ) : (
+        <Button variant="outline" disabled={!memory.data?.meta.total && !q} onClick={() => setConfirm(true)}>
+          Сбросить память
+        </Button>
+      )}
       <Input
         aria-label="Поиск по памяти"
         placeholder="Поиск…"

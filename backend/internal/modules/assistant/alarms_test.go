@@ -93,16 +93,10 @@ func (j *fakeJobs) Enqueue(_ context.Context, _ *uuid.UUID, _ string, payload an
 
 type fakeSender struct{ sent []string }
 
-func (s *fakeSender) SendTextWidget(_ context.Context, _ int64, _, text string) error {
+func (s *fakeSender) SendMessage(_ context.Context, _ int64, text string) error {
 	s.sent = append(s.sent, text)
 	return nil
 }
-func (s *fakeSender) SendWidget(context.Context, int64, string, string, string, bool) (int64, error) {
-	return 1, nil
-}
-func (s *fakeSender) EditMessageWidgetData(context.Context, int64, int64, string) error { return nil }
-func (s *fakeSender) SendWebApp(context.Context, int64, string) error                   { return nil }
-
 func TestSetAlarmRequiresLink(t *testing.T) {
 	repo := &alarmRepo{}
 	svc := NewService(repo, audit.NewMemory())

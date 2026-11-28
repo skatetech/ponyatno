@@ -1592,6 +1592,15 @@ func (q *Queries) RequestAgentExecutionCancel(ctx context.Context, id uuid.UUID)
 	return i, err
 }
 
+const resetMemory = `-- name: ResetMemory :exec
+DELETE FROM agent_memories WHERE user_id=$1
+`
+
+func (q *Queries) ResetMemory(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, resetMemory, userID)
+	return err
+}
+
 const resumeParkedAgentExecution = `-- name: ResumeParkedAgentExecution :one
 UPDATE agent_executions
 SET status = 'RUNNING', current_step = 'resuming', lease_owner = '', lease_until = NULL, updated_at = now()

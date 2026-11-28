@@ -325,3 +325,15 @@ func (h *Handler) config(w http.ResponseWriter, r *http.Request) error {
 	httpx.JSON(w, http.StatusOK, h.svc.ConfigView(p))
 	return nil
 }
+
+func (h *Handler) resetMemory(w http.ResponseWriter, r *http.Request) error {
+	p, err := httpx.Principal(r)
+	if err != nil {
+		return err
+	}
+	if err := h.svc.ResetMemory(r.Context(), p); err != nil {
+		return err
+	}
+	httpx.NoContent(w)
+	return nil
+}

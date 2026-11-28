@@ -9,6 +9,8 @@ import (
 	"github.com/google/uuid"
 
 	"boilerplate/internal/modules/assistant"
+	"boilerplate/internal/platform/db"
+	"boilerplate/internal/platform/db/sqlcgen"
 	"boilerplate/internal/shared/apperr"
 )
 
@@ -267,5 +269,34 @@ func TestTelegramListCreateIsAtomicAndIdempotent(t *testing.T) {
 	items, err := repo.ListItems(ctx, owner.ID, assistant.ListShopping, true)
 	if err != nil || len(items) != 1 {
 		t.Fatalf("items=%v, err=%v", items, err)
+	}
+}
+
+func TestImapAccountIsolation(t *testing.T) {
+	repo := assistant.NewRepository(pool)
+	owner, other := newUser(t), newUser(t)
+	args := sqlcgen.SaveIMAPParams{UserID: owner.ID, Provider: "google", Email: "owner@example.test", PasswordEnc: []byte("encrypted")}
+	if err := repo.SaveIMAP(ctx, args); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.GetIMAP(ctx, other.ID); !db.IsNoRows(err) {
+		t.Fatalf("foreign mailbox: %v", err)
+	}
+	if err := repo.DeleteIMAP(ctx, other.ID); err != nil {
+		t.Fatal(err)
+	}
+	args.Provider = "yandex"
+	if err := repo.SaveIMAP(ctx, args); err != nil {
+		t.Fatal(err)
+	}
+	row, err := repo.GetIMAP(ctx, owner.ID)
+	if err != nil || row.Provider != "yandex" || row.Email != args.Email {
+		t.Fatalf("owner mailbox: %v", err)
+	}
+	if err := repo.DeleteIMAP(ctx, owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.GetIMAP(ctx, owner.ID); !db.IsNoRows(err) {
+		t.Fatalf("deleted mailbox: %v", err)
 	}
 }

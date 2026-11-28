@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"boilerplate/internal/modules/audit"
+	"boilerplate/internal/platform/db"
 	"boilerplate/internal/platform/db/sqlcgen"
 	"boilerplate/internal/shared/apperr"
 	"boilerplate/internal/shared/reqctx"
@@ -194,6 +195,9 @@ func (s *Service) ListEventsText(ctx context.Context, p *reqctx.Principal, range
 			when = e.Start.In(loc).Format("02.01") + " (весь день)"
 		}
 		fmt.Fprintf(&b, "%s [%s] %s\n", when, e.label, e.Summary)
+		if p.Can(PermWrite) {
+			fmt.Fprintf(&b, "  %s | %s\n", e.calendar, e.ID)
+		}
 	}
 	return b.String(), nil
 }
@@ -281,14 +285,21 @@ func (s *Service) CancelEventText(ctx context.Context, p *reqctx.Principal, cal,
 }
 
 func (s *Service) UnreadMailText(ctx context.Context, p *reqctx.Principal, max int, query string) (string, error) {
-	access, _, err := s.accountToken(ctx, p.UserID)
-	if err != nil {
-		return "", err
-	}
 	if max <= 0 || max > 10 {
 		max = 5
 	}
-	mails, err := s.google.Unread(ctx, access, max, query)
+	var mails []MailMeta
+	account, err := s.repo.GetIMAP(ctx, p.UserID)
+	switch {
+	case err == nil:
+		mails, err = s.unreadMail(ctx, account, max, query)
+	case db.IsNoRows(err):
+		var access string
+		access, _, err = s.accountToken(ctx, p.UserID)
+		if err == nil {
+			mails, err = s.google.Unread(ctx, access, max, query)
+		}
+	}
 	if err != nil {
 		return "", err
 	}
@@ -352,10 +363,16 @@ func (s *Service) confirmTelegramGoogle(ctx context.Context, p *reqctx.Principal
 
 // CompleteMiniAppGoogle binds the browser return to the same private Telegram account.
 func (s *Service) CompleteMiniAppGoogle(ctx context.Context, tgID int64, confirmationID uuid.UUID) error {
- link, err := s.GetLink(ctx, tgID)
- if err != nil { return err }
- ctx, p, err := s.principalFor(ctx, link)
- if err != nil { return err }
- if !p.Can(PermWrite) { return apperr.New(403, "forbidden", "Нет права подключить Google") }
- return s.confirmTelegramGoogle(ctx,p,confirmationID)
+	link, err := s.GetLink(ctx, tgID)
+	if err != nil {
+		return err
+	}
+	ctx, p, err := s.principalFor(ctx, link)
+	if err != nil {
+		return err
+	}
+	if !p.Can(PermWrite) {
+		return apperr.New(403, "forbidden", "Нет права подключить Google")
+	}
+	return s.confirmTelegramGoogle(ctx, p, confirmationID)
 }

@@ -10,6 +10,9 @@ import { ErrorState, LoadingState, PageHeader } from '@/shared/ui/states'
 import { useAssistantStatus, useGoogleConnect, useLinkTelegram } from './api'
 import { AssistantLists } from './list-panel'
 
+import { MemoryPanel } from '@/features/agent/panels'
+import { ImapPanel } from './imap-panel'
+
 function StatusRow({
   ok,
   icon: Icon,
@@ -40,6 +43,9 @@ export default function AssistantPage() {
   const [params, setParams] = useSearchParams()
   const [code, setCode] = useState(params.get('code') ?? '')
   const [showLists, setShowLists] = useState(false)
+  const [showMemory, setShowMemory] = useState(false)
+  const [showImap, setShowImap] = useState(false)
+  const canUseAgent = useCan('agent:use')
   const canWrite = useCan('assistant:write')
   const googleState = params.get('google_state')
   useEffect(() => {
@@ -73,7 +79,7 @@ export default function AssistantPage() {
           ok={s.telegram_linked}
           icon={MessageSquare}
           label="Telegram"
-          detail={s.telegram_linked ? 'Аккаунт привязан' : 'Отправьте боту /start и вставьте код'}
+          detail={s.telegram_linked ? 'Аккаунт привязан' : 'Отправьте боту /link и вставьте код'}
         />
         <StatusRow
           ok={s.google_connected}
@@ -90,7 +96,7 @@ export default function AssistantPage() {
 
         {canWrite && !s.telegram_linked && (
           <div className="rounded-lg border p-4">
-            <Field label="Код привязки из /start" htmlFor="link-code">
+            <Field label="Код привязки из /link" htmlFor="link-code">
               <div className="flex gap-2">
                 <Input
                   id="link-code"
@@ -140,6 +146,16 @@ export default function AssistantPage() {
           </div>
         )}
 
+        <Button variant="outline" aria-expanded={showImap} onClick={() => setShowImap(!showImap)}>
+          Настроить IMAP
+        </Button>
+        {showImap && <ImapPanel canWrite={canWrite} />}
+        {canUseAgent && (
+          <Button variant="outline" aria-expanded={showMemory} onClick={() => setShowMemory(!showMemory)}>
+            Память агента
+          </Button>
+        )}
+        {canUseAgent && showMemory && <MemoryPanel />}
         {showLists ? (
           <AssistantLists />
         ) : (

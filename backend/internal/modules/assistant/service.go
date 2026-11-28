@@ -15,6 +15,9 @@ import (
 
 // Repository is declared by the consumer so tests can swap it for a fake.
 type Repository interface {
+	SaveIMAP(context.Context, sqlcgen.SaveIMAPParams) error
+	GetIMAP(context.Context, uuid.UUID) (sqlcgen.ImapAccount, error)
+	DeleteIMAP(context.Context, uuid.UUID) error
 	CreateItem(ctx context.Context, owner uuid.UUID, list, title string) (ListItem, error)
 	CreateItemForTelegramUpdate(ctx context.Context, updateID int64, owner uuid.UUID, list, title string) (ListItem, bool, error)
 	GetItem(ctx context.Context, id uuid.UUID) (ListItem, error)

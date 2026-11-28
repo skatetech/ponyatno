@@ -773,7 +773,26 @@ paths:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/AgentApproval" } } } }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+  /api/v1/assistant/imap:
+    get:
+      tags: [assistant]
+      responses:
+        "200": { description: Configured mailbox or empty strings, content: { application/json: { schema: { $ref: "#/components/schemas/ImapStatus" } } } }
+    put:
+      tags: [assistant]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ImapLogin" } } } }
+      responses:
+        "204": { description: Verified and saved }
+    delete:
+      tags: [assistant]
+      responses:
+        "204": { description: Disconnected }
   /api/v1/agent/memory:
+    delete:
+      tags: [agent]
+      summary: Clear all long-term memory for the signed-in user
+      responses:
+        "204": { description: Cleared }
     get:
       tags: [agent]
       summary: Own long-term memory
@@ -826,6 +845,19 @@ components:
       description: Session started. The refresh token is set as an HttpOnly cookie.
       content: { application/json: { schema: { $ref: "#/components/schemas/TokenResponse" } } }
   schemas:
+    ImapStatus:
+      type: object
+      required: [provider, email]
+      properties:
+        provider: { type: string }
+        email: { type: string }
+    ImapLogin:
+      type: object
+      required: [provider, email, password]
+      properties:
+        provider: { type: string, enum: [google, yandex] }
+        email: { type: string, format: email }
+        password: { type: string, format: password, writeOnly: true }
     Error:
       type: object
       required: [error]

@@ -784,3 +784,14 @@ func (r *fakeRepo) DeleteExpiredMemories(_ context.Context) (int64, error) {
 
 var _ Repository = (*fakeRepo)(nil)
 var _ Repository = (*PgRepository)(nil)
+
+func (r *fakeRepo) ResetMemory(_ context.Context, user uuid.UUID) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id, m := range r.memories {
+		if m.UserID == user {
+			delete(r.memories, id)
+		}
+	}
+	return nil
+}

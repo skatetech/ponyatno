@@ -161,3 +161,13 @@ INSERT INTO telegram_update_receipts (update_id) VALUES ($1) ON CONFLICT DO NOTH
 
 -- name: DeleteOldTelegramUpdateReceipts :exec
 DELETE FROM telegram_update_receipts WHERE started_at < now() - interval '2 days';
+
+-- name: SaveIMAP :exec
+INSERT INTO imap_accounts(user_id,provider,email,password_enc) VALUES ($1,$2,$3,$4)
+ON CONFLICT(user_id) DO UPDATE SET provider=excluded.provider,email=excluded.email,password_enc=excluded.password_enc;
+
+-- name: GetIMAP :one
+SELECT * FROM imap_accounts WHERE user_id=$1;
+
+-- name: DeleteIMAP :exec
+DELETE FROM imap_accounts WHERE user_id=$1;
