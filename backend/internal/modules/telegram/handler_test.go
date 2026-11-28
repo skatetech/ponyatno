@@ -67,7 +67,11 @@ func setupHandler(t *testing.T, repo *fakeRepo, answer string) (*MessageHandler,
 	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		if txt, ok := body["text"].(string); ok {
+		if r.URL.Path != "/botTEST_TOKEN/sendChatAction" {
+			if r.URL.Path != "/botTEST_TOKEN/sendWidget" {
+				t.Errorf("unexpected method %s", r.URL.Path)
+			}
+			txt, _ := body["caption"].(string)
 			mu.Lock()
 			sent = append(sent, txt)
 			mu.Unlock()

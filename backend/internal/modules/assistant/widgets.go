@@ -125,12 +125,6 @@ func (s *Service) buildWidget(ctx context.Context, p *reqctx.Principal, kind, fi
 		}
 		if p.Can(PermWrite) {
 			card.Buttons = []widgetButton{{"Подключить Google", "google:"}}
-			if email, id, err := s.repo.PendingTelegramGoogle(ctx, p.UserID); err == nil {
-				card.Rows = append(card.Rows, widgetRow{Text: "Подтвердите подключение: " + email})
-				card.Buttons = append(card.Buttons, widgetButton{"Подтвердить Google", "confirm_google:" + id.String()})
-			} else if !apperr.Is(err, "not_found") {
-				return widgetCard{}, err
-			}
 		}
 		return card, nil
 	case widgetAdmin:
@@ -242,14 +236,14 @@ func (s *Service) SendWidget(ctx context.Context, link sqlcgen.TelegramLink, kin
 	}
 	messageID, err := s.sender.SendWidget(ctx, link.ChatID, widgetHTML, card.Title, data, true)
 	if apperr.Is(err, "telegram_error") {
-		text := []string{card.Title, card.Hint}
+		text := []string{card.Hint}
 		for _, row := range card.Rows {
 			text = append(text, row.Text)
 		}
 		if kind == widgetMenu || kind == widgetSettings {
 			text = append(text, "/list · /todo · /today · /mail · /alarms · /app")
 		}
-		return s.sender.SendMessage(ctx, link.ChatID, strings.TrimSpace(strings.Join(text, "\n")))
+		return s.sender.SendTextWidget(ctx, link.ChatID, card.Title, strings.TrimSpace(strings.Join(text, "\n")))
 	}
 	if err != nil {
 		return err
@@ -292,29 +286,14 @@ func (s *Service) ApplyWidgetQuery(ctx context.Context, q WidgetQuery) error {
 			return apperr.BadRequest("Действие доступно из меню")
 		}
 		if arg == "app" {
-			return s.sender.SendWebApp(ctx, link.ChatID, s.webURL+"/mini-app/assistant")
+			return s.sender.SendWebApp(ctx, link.ChatID, s.MiniAppURL())
 		}
 		return s.SendWidget(ctx, link, arg)
 	case "google":
 		if kind != widgetSettings || !p.Can(PermWrite) {
 			return apperr.New(403, "forbidden", "Нет права подключить Google")
 		}
-		url, err := s.TelegramGoogleURL(ctx, p)
-		if err != nil {
-			return err
-		}
-		return s.sender.SendMessage(ctx, link.ChatID, "Подключите Google по ссылке:\n"+url)
-	case "confirm_google":
-		if kind != widgetSettings || !p.Can(PermWrite) {
-			return apperr.New(403, "forbidden", "Нет права подключить Google")
-		}
-		id, err := uuid.Parse(arg)
-		if err != nil {
-			return apperr.BadRequest("Откройте свежую карточку настроек")
-		}
-		if err := s.confirmTelegramGoogle(ctx, p, id); err != nil {
-			return err
-		}
+		return s.sender.SendWebApp(ctx, link.ChatID, s.MiniAppURL())
 	case "page":
 		filter, arg, ok = strings.Cut(arg, ":")
 		page, err = strconv.Atoi(arg)

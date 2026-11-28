@@ -151,7 +151,7 @@ func TestTelegramGoogleCallbackRejectsOtherBrowser(t *testing.T) {
 		if err := handler.googleCallback(w, req); err != nil {
 			t.Fatal(err)
 		}
-		if w.Code != http.StatusFound || w.Header().Get("Location") != "https://example.test/assistant?error=google" {
+		if w.Code != http.StatusBadRequest {
 			t.Fatalf("callback accepted another browser: status=%d, location=%q", w.Code, w.Header().Get("Location"))
 		}
 	}

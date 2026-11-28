@@ -217,14 +217,14 @@ func TestTelegramWidgetBelongsToLink(t *testing.T) {
 func TestTelegramGoogleConfirmationIsBoundToOwnerAndVersion(t *testing.T) {
 	repo := assistant.NewRepository(pool)
 	user, other := newUser(t), newUser(t)
-	if err := repo.SavePendingTelegramGoogle(ctx, user.ID, "first@example.com", []byte("encrypted1"), time.Now().Add(time.Minute)); err != nil {
+	if _, err := repo.SavePendingTelegramGoogle(ctx, user.ID, "first@example.com", []byte("encrypted1"), time.Now().Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	_, first, err := repo.PendingTelegramGoogle(ctx, user.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.SavePendingTelegramGoogle(ctx, user.ID, "next@example.com", []byte("encrypted2"), time.Now().Add(time.Minute)); err != nil {
+	if _, err := repo.SavePendingTelegramGoogle(ctx, user.ID, "next@example.com", []byte("encrypted2"), time.Now().Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	_, latest, err := repo.PendingTelegramGoogle(ctx, user.ID)

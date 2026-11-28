@@ -1454,7 +1454,10 @@ export interface paths {
         /** Start Google OAuth (assistant:write) */
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    /** @description Return to the originating Telegram account for confirmation */
+                    client?: "mini-app";
+                };
                 header?: never;
                 path?: never;
                 cookie?: never;

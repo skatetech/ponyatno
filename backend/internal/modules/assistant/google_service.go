@@ -29,10 +29,6 @@ func (s *Service) GoogleAuthURL(ctx context.Context, p *reqctx.Principal) (strin
 	return s.googleAuthURL(ctx, p, "")
 }
 
-func (s *Service) TelegramGoogleURL(ctx context.Context, p *reqctx.Principal) (string, error) {
-	return s.googleAuthURL(ctx, p, "tg-")
-}
-
 func (s *Service) googleAuthURL(ctx context.Context, p *reqctx.Principal, prefix string) (string, error) {
 	if s.google == nil || !s.google.Enabled() {
 		return "", apperr.Unavailable("google_not_configured", "GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET не заданы")
@@ -40,9 +36,6 @@ func (s *Service) googleAuthURL(ctx context.Context, p *reqctx.Principal, prefix
 	state := prefix + uuid.NewString()
 	if _, err := s.repo.CreateState(ctx, state, p.UserID, time.Now().Add(10*time.Minute)); err != nil {
 		return "", err
-	}
-	if prefix != "" {
-		return strings.TrimRight(s.webURL, "/") + "/assistant?google_state=" + state, nil
 	}
 	return s.google.AuthURL(state), nil
 }
@@ -54,37 +47,37 @@ func (s *Service) telegramGoogleBrowserKey(state string) string {
 }
 
 // GoogleCallback exchanges the OAuth code and stores the encrypted refresh token.
-func (s *Service) GoogleCallback(ctx context.Context, code, state string) error {
+func (s *Service) GoogleCallback(ctx context.Context, code, state string) (uuid.UUID, error) {
 	st, err := s.repo.ConsumeState(ctx, state)
 	if err != nil {
-		return apperr.BadRequest("недействительный или истёкший state")
+		return uuid.Nil, apperr.BadRequest("недействительный или истёкший state")
 	}
 	tok, err := s.google.Exchange(ctx, code)
 	if err != nil {
-		return apperr.New(http.StatusBadGateway, "google_oauth", "не удалось обменять код Google").WithCause(err)
+		return uuid.Nil, apperr.New(http.StatusBadGateway, "google_oauth", "не удалось обменять код Google").WithCause(err)
 	}
 	if tok.RefreshToken == "" {
-		return apperr.BadRequest("Google не выдал refresh-токен; подключите аккаунт заново с prompt=consent")
+		return uuid.Nil, apperr.BadRequest("Google не выдал refresh-токен; подключите аккаунт заново с prompt=consent")
 	}
 	enc, err := encryptToken(s.tokenKey, tok.RefreshToken)
 	if err != nil {
-		return err
+		return uuid.Nil, err
 	}
 	access := tok.AccessToken
 	email := s.google.userinfoEmail(ctx, access)
-	if strings.HasPrefix(state, "tg-") {
+	if strings.HasPrefix(state, "tg-") || strings.HasPrefix(state, "mini-") {
 		if email == "" {
-			return apperr.BadRequest("Не удалось определить адрес Google")
+			return uuid.Nil, apperr.BadRequest("Не удалось определить адрес Google")
 		}
 		return s.repo.SavePendingTelegramGoogle(ctx, st.UserID, email, enc, time.Now().Add(10*time.Minute))
 	}
 	scopes := strings.Join(googleScopes, " ")
 	if _, err := s.repo.UpsertAccount(ctx, st.UserID, email, enc, scopes, s.google.cfg.WorkCalendarID, s.google.cfg.FamilyCalendarID); err != nil {
-		return err
+		return uuid.Nil, err
 	}
 	s.audit.Record(ctx, audit.Event{Action: "assistant.google.connect", ResourceType: "google_account", ResourceID: st.UserID.String(),
 		Metadata: map[string]any{"email": email}})
-	return nil
+	return uuid.Nil, nil
 }
 
 func (s *Service) accountToken(ctx context.Context, userID uuid.UUID) (string, sqlcgen.GoogleAccount, error) {
@@ -355,4 +348,14 @@ func (s *Service) confirmTelegramGoogle(ctx context.Context, p *reqctx.Principal
 	}
 	s.audit.Record(ctx, audit.Event{Action: "assistant.google.connect", ResourceType: "google_account", ResourceID: p.UserID.String()})
 	return nil
+}
+
+// CompleteMiniAppGoogle binds the browser return to the same private Telegram account.
+func (s *Service) CompleteMiniAppGoogle(ctx context.Context, tgID int64, confirmationID uuid.UUID) error {
+ link, err := s.GetLink(ctx, tgID)
+ if err != nil { return err }
+ ctx, p, err := s.principalFor(ctx, link)
+ if err != nil { return err }
+ if !p.Can(PermWrite) { return apperr.New(403, "forbidden", "Нет права подключить Google") }
+ return s.confirmTelegramGoogle(ctx,p,confirmationID)
 }

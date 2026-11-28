@@ -30,7 +30,7 @@ type PermissionLoader interface {
 // Sender delivers outbound Telegram messages and widgets (implemented by
 // telegram.Client). Widget methods return primitives to avoid an import cycle.
 type Sender interface {
-	SendMessage(ctx context.Context, chatID int64, text string) error
+	SendTextWidget(ctx context.Context, chatID int64, title, text string) error
 	SendWidget(ctx context.Context, chatID int64, html, caption, chatData string, allowQueries bool) (int64, error)
 	EditMessageWidgetData(ctx context.Context, chatID, messageID int64, chatData string) error
 	SendWebApp(ctx context.Context, chatID int64, target string) error
@@ -65,10 +65,7 @@ func (s *Service) GetLinkByUser(ctx context.Context, userID uuid.UUID) (sqlcgen.
 	return s.repo.GetLinkByUser(ctx, userID)
 }
 
-// LinkURL builds the SPA URL the bot sends in /start.
-func (s *Service) LinkURL(code string) string {
-	return fmt.Sprintf("%s/assistant?code=%s", s.webURL, code)
-}
+func (s *Service) MiniAppURL() string { return s.webURL + "/mini-app/assistant" }
 
 // principalFor rebuilds the user's effective permissions for a headless call.
 func (s *Service) principalFor(ctx context.Context, link sqlcgen.TelegramLink) (context.Context, *reqctx.Principal, error) {

@@ -126,7 +126,12 @@ func (h *Handler) googleAuthURL(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	url, err := h.svc.GoogleAuthURL(r.Context(), p)
+	prefix := ""
+ if r.URL.Query().Get("client") == "mini-app" {
+   if h.svc.botUsername == "" { return apperr.Unavailable("telegram_not_configured", "TELEGRAM_BOT_USERNAME не задан") }
+   prefix = "mini-"
+ }
+ url, err := h.svc.googleAuthURL(r.Context(), p, prefix)
 	if err != nil {
 		return err
 	}
@@ -172,23 +177,26 @@ func telegramGoogleCookie(state string) string {
 // googleCallback is public (no bearer token): Google redirects here with code+state.
 func (h *Handler) googleCallback(w http.ResponseWriter, r *http.Request) error {
 	q := r.URL.Query()
-	if strings.HasPrefix(q.Get("state"), "tg-") {
+	w.Header().Set("Cache-Control", "no-store")
+ w.Header().Set("Referrer-Policy", "no-referrer")
+ if strings.HasPrefix(q.Get("state"), "tg-") {
 		name := telegramGoogleCookie(q.Get("state"))
 		cookie, err := r.Cookie(name)
 		if name == "" || err != nil || h.svc.tokenKey == "" ||
 			!hmac.Equal([]byte(cookie.Value), []byte(h.svc.telegramGoogleBrowserKey(q.Get("state")))) {
-			http.Redirect(w, r, h.svc.WebURL()+"/assistant?error=google", http.StatusFound)
+			http.Error(w, "Не удалось подключить Google. Откройте /app в Telegram и повторите подключение.", http.StatusBadRequest)
 			return nil
 		}
 	}
-	if err := h.svc.GoogleCallback(r.Context(), q.Get("code"), q.Get("state")); err != nil {
-		http.Redirect(w, r, h.svc.WebURL()+"/assistant?error=google", http.StatusFound)
+	id, err := h.svc.GoogleCallback(r.Context(), q.Get("code"), q.Get("state"))
+ if err != nil {
+		http.Error(w, "Не удалось подключить Google. Откройте /app в Telegram и повторите подключение.", http.StatusBadRequest)
 		return nil
 	}
-	if strings.HasPrefix(q.Get("state"), "tg-") && h.svc.botUsername != "" {
-		http.Redirect(w, r, "https://t.me/"+h.svc.botUsername+"?start=google", http.StatusFound)
+	if id != uuid.Nil && h.svc.botUsername != "" {
+		http.Redirect(w, r, "https://t.me/"+h.svc.botUsername+"?start=google_"+id.String(), http.StatusFound)
 		return nil
 	}
-	http.Redirect(w, r, h.svc.WebURL()+"/assistant?connected=1", http.StatusFound)
+	_, _ = w.Write([]byte("Google подключён. Вернитесь в Telegram."))
 	return nil
 }

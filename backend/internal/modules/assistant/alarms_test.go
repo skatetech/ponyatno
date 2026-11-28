@@ -93,7 +93,7 @@ func (j *fakeJobs) Enqueue(_ context.Context, _ *uuid.UUID, _ string, payload an
 
 type fakeSender struct{ sent []string }
 
-func (s *fakeSender) SendMessage(_ context.Context, _ int64, text string) error {
+func (s *fakeSender) SendTextWidget(_ context.Context, _ int64, _, text string) error {
 	s.sent = append(s.sent, text)
 	return nil
 }

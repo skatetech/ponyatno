@@ -391,6 +391,8 @@ paths:
     get:
       tags: [assistant]
       summary: Start Google OAuth (assistant:write)
+      parameters:
+        - { name: client, in: query, schema: { type: string, enum: [mini-app] }, description: Return to the originating Telegram account for confirmation }
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/GoogleAuthURL" } } } }
         "503": { $ref: "#/components/responses/Error" }

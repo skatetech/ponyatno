@@ -6,16 +6,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf16"
 
 	"boilerplate/internal/shared/apperr"
 )
 
-const maxMessageLen = 4096
+const maxCaptionLen = 1024
 
 // Client is a minimal Telegram Bot API client. Base is exported so tests can
 // point it at an httptest server. The token is never logged.
@@ -94,33 +98,73 @@ func (c *Client) GetUpdates(ctx context.Context, offset int64, timeoutSec int) (
 	return updates, nil
 }
 
-// SendMessage sends plain text, splitting anything longer than 4096 chars.
-func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) error {
+// SendTextWidget keeps links and bot commands in the native Telegram caption.
+func (c *Client) SendTextWidget(ctx context.Context, chatID int64, title, text string) error {
 	if strings.TrimSpace(text) == "" {
 		text = "…"
 	}
-	for _, chunk := range splitMessage(text) {
-		if err := c.call(ctx, "sendMessage", map[string]any{"chat_id": chatID, "text": chunk}, nil); err != nil {
+	heading := "<h3>" + html.EscapeString(title) + "</h3>"
+	sendCaptions := func(part string) error {
+		if strings.TrimSpace(part) == "" {
+			return nil
+		}
+		for _, caption := range splitCaptions(part) {
+			if _, err := c.SendWidget(ctx, chatID, heading, caption, "", false); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	// A URL longer than one caption still needs a single, usable target.
+	start := 0
+	for _, match := range widgetURL.FindAllStringIndex(text, -1) {
+		target := text[match[0]:match[1]]
+		if len(target) <= maxCaptionLen || len(utf16.Encode([]rune(target))) <= maxCaptionLen {
+			continue
+		}
+		u, err := url.Parse(target)
+		if err != nil || u.Hostname() == "" {
+			continue
+		}
+		if err := sendCaptions(text[start:match[0]]); err != nil {
 			return err
 		}
+		const label = "Открыть ссылку"
+		err = c.call(ctx, "sendWidget", map[string]any{
+			"chat_id": chatID, "html": heading, "caption": label,
+			"caption_entities": []map[string]any{{"type": "text_link", "offset": 0, "length": len([]rune(label)), "url": target}},
+		}, nil)
+		if err != nil {
+			return err
+		}
+		start = match[1]
 	}
-	return nil
+	return sendCaptions(text[start:])
 }
 
-func splitMessage(text string) []string {
-	r := []rune(text)
-	if len(r) <= maxMessageLen {
-		return []string{text}
+var widgetURL = regexp.MustCompile(`(?i)https?://[^[:space:]<>"\x{00a0}]+`)
+
+func splitCaptions(text string) []string {
+	var captions []string
+	for text != "" {
+		units, boundary, end := 0, 0, len(text)
+		for i, r := range text {
+			units += utf16.RuneLen(r)
+			if units > maxCaptionLen {
+				end = i
+				if boundary > 0 {
+					end = boundary
+				}
+				break
+			}
+			if unicode.IsSpace(r) {
+				boundary = i + len(string(r))
+			}
+		}
+		captions = append(captions, text[:end])
+		text = text[end:]
 	}
-	var out []string
-	for len(r) > maxMessageLen {
-		out = append(out, string(r[:maxMessageLen]))
-		r = r[maxMessageLen:]
-	}
-	if len(r) > 0 {
-		out = append(out, string(r))
-	}
-	return out
+	return captions
 }
 
 func (c *Client) SendChatAction(ctx context.Context, chatID int64, action string) error {
@@ -199,9 +243,9 @@ func (c *Client) AnswerWidgetQuery(ctx context.Context, queryID, data string) er
 
 // SendWebApp opens the assistant SPA as a Telegram Mini App from a private chat.
 func (c *Client) SendWebApp(ctx context.Context, chatID int64, target string) error {
-	return c.call(ctx, "sendMessage", map[string]any{
+	return c.call(ctx, "sendWidget", map[string]any{
 		"chat_id": chatID,
-		"text":    "Приложение ассистента",
+		"html":    "<h3>Подключение Google</h3>",
 		"reply_markup": map[string]any{"inline_keyboard": [][]map[string]any{
 			{{"text": "Открыть приложение", "web_app": map[string]string{"url": target}}},
 		}},

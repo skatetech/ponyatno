@@ -42,7 +42,7 @@ type Repository interface {
 	CreateState(ctx context.Context, state string, userID uuid.UUID, expires time.Time) (sqlcgen.GoogleOauthState, error)
 	ConsumeState(ctx context.Context, state string) (sqlcgen.GoogleOauthState, error)
 	PendingOAuthState(ctx context.Context, state string, userID uuid.UUID) error
-	SavePendingTelegramGoogle(ctx context.Context, userID uuid.UUID, email string, refreshEnc []byte, expires time.Time) error
+	SavePendingTelegramGoogle(ctx context.Context, userID uuid.UUID, email string, refreshEnc []byte, expires time.Time) (uuid.UUID, error)
 	PendingTelegramGoogle(ctx context.Context, userID uuid.UUID) (string, uuid.UUID, error)
 	ConfirmTelegramGoogle(ctx context.Context, userID, confirmationID uuid.UUID, scopes, work, family string) error
 	CleanupTelegram(ctx context.Context) error

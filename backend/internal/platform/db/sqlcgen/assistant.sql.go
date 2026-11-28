@@ -744,12 +744,13 @@ func (q *Queries) RevertAlarm(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
-const savePendingTelegramGoogle = `-- name: SavePendingTelegramGoogle :exec
+const savePendingTelegramGoogle = `-- name: SavePendingTelegramGoogle :one
 INSERT INTO telegram_google_pending (user_id, email, refresh_token_enc, expires_at)
 VALUES ($1, $2, $3, $4)
 ON CONFLICT (user_id) DO UPDATE SET email = EXCLUDED.email,
     refresh_token_enc = EXCLUDED.refresh_token_enc, expires_at = EXCLUDED.expires_at,
     confirmation_id = gen_random_uuid()
+RETURNING confirmation_id
 `
 
 type SavePendingTelegramGoogleParams struct {
@@ -759,14 +760,16 @@ type SavePendingTelegramGoogleParams struct {
 	ExpiresAt       time.Time
 }
 
-func (q *Queries) SavePendingTelegramGoogle(ctx context.Context, arg SavePendingTelegramGoogleParams) error {
-	_, err := q.db.Exec(ctx, savePendingTelegramGoogle,
+func (q *Queries) SavePendingTelegramGoogle(ctx context.Context, arg SavePendingTelegramGoogleParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, savePendingTelegramGoogle,
 		arg.UserID,
 		arg.Email,
 		arg.RefreshTokenEnc,
 		arg.ExpiresAt,
 	)
-	return err
+	var confirmation_id uuid.UUID
+	err := row.Scan(&confirmation_id)
+	return confirmation_id, err
 }
 
 const saveTelegramWidgetMessage = `-- name: SaveTelegramWidgetMessage :exec

@@ -137,12 +137,13 @@ SELECT id FROM users WHERE id = $1 FOR UPDATE;
 -- name: GetPendingOAuthState :one
 SELECT state FROM google_oauth_states WHERE state = $1 AND user_id = $2 AND expires_at > now();
 
--- name: SavePendingTelegramGoogle :exec
+-- name: SavePendingTelegramGoogle :one
 INSERT INTO telegram_google_pending (user_id, email, refresh_token_enc, expires_at)
 VALUES ($1, $2, $3, $4)
 ON CONFLICT (user_id) DO UPDATE SET email = EXCLUDED.email,
     refresh_token_enc = EXCLUDED.refresh_token_enc, expires_at = EXCLUDED.expires_at,
-    confirmation_id = gen_random_uuid();
+    confirmation_id = gen_random_uuid()
+RETURNING confirmation_id;
 
 -- name: PendingTelegramGoogle :one
 SELECT email, confirmation_id FROM telegram_google_pending WHERE user_id = $1 AND expires_at > now();

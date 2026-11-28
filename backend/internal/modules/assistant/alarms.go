@@ -155,7 +155,7 @@ func (s *Service) alarmFireJob(ctx context.Context, run *jobs.Run) (any, error) 
 	if n == 0 {
 		return map[string]any{"skipped": true}, nil
 	}
-	if err := s.sender.SendMessage(ctx, alarm.ChatID, "⏰ "+alarm.Message); err != nil {
+	if err := s.sender.SendTextWidget(ctx, alarm.ChatID, "Будильник", "⏰ "+alarm.Message); err != nil {
 		if queue.InfoFrom(ctx).Last() {
 			// Retries exhausted: mark failed so the catch-up tick stops re-enqueuing.
 			_ = s.repo.MarkAlarmFailed(ctx, alarm.ID)

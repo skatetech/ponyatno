@@ -182,7 +182,7 @@ func TestGoogleAuthURLAndCallbackState(t *testing.T) {
 	if err != nil || !strings.Contains(url, "accounts.google.com") || !strings.Contains(url, "state=") {
 		t.Fatalf("auth url: %q %v", url, err)
 	}
-	if err := svc.GoogleCallback(context.Background(), "code", "bad"); err == nil {
+	if _, err := svc.GoogleCallback(context.Background(), "code", "bad"); err == nil {
 		t.Fatal("invalid state must fail")
 	}
 	// disabled google

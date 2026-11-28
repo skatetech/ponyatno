@@ -45,20 +45,26 @@ func (h *MessageHandler) Handle(ctx context.Context, u Update) error {
 	text := strings.TrimSpace(m.Text)
 	switch command(text) {
 	case "/start":
-		if len(strings.Fields(text)) == 2 && strings.Fields(text)[1] == "google" {
+		fields := strings.Fields(text)
+  if len(fields) == 2 && strings.HasPrefix(fields[1], "google_") {
+    id, err := uuid.Parse(strings.TrimPrefix(fields[1], "google_"))
+    if err != nil || h.svc.CompleteMiniAppGoogle(ctx, tgID, id) != nil {
+      h.send(ctx,chatID,"Ссылка подтверждения недействительна. Начните подключение заново через /app.")
+    } else { h.send(ctx,chatID,"Google подключён.") }
+    return nil
+  }
+  if len(fields) == 2 && fields[1] == "google" {
 			h.widget(ctx, tgID, chatID, "settings")
 			return nil
 		}
-		h.start(ctx, tgID, chatID)
+		return h.start(ctx, tgID, chatID)
 	case "/help":
-		h.send(ctx, chatID, helpText)
+		h.sendCard(ctx, chatID, "Справка", helpText)
 	case "/today", "/mail", "/list", "/todo", "/alarms", "/settings", "/summary":
 		screen := map[string]string{"/today": "events", "/mail": "mail", "/list": "shopping", "/todo": "todo", "/alarms": "alarms", "/settings": "settings", "/summary": "admin"}[command(text)]
 		h.widget(ctx, tgID, chatID, screen)
 	case "/app":
-		if err := h.client.SendWebApp(ctx, chatID, h.svc.WebURL()+"/mini-app/assistant"); err != nil {
-			h.send(ctx, chatID, "Приложение ассистента: "+h.svc.WebURL()+"/assistant")
-		}
+		return h.client.SendWebApp(ctx, chatID, h.svc.MiniAppURL())
 	case "/buy", "/task", "/rename", "/alarm", "/findmail", "/newevent", "/moveevent", "/cancelevent":
 		return h.commandAction(ctx, tgID, chatID, u.UpdateID, command(text), strings.TrimSpace(strings.TrimPrefix(text, strings.Fields(text)[0])))
 	default:
@@ -97,22 +103,21 @@ func command(text string) string {
 }
 
 func (h *MessageHandler) send(ctx context.Context, chatID int64, text string) {
-	if err := h.client.SendMessage(ctx, chatID, text); err != nil {
+	h.sendCard(ctx, chatID, "Ассистент", text)
+}
+
+func (h *MessageHandler) sendCard(ctx context.Context, chatID int64, title, text string) {
+	if err := h.client.SendTextWidget(ctx, chatID, title, text); err != nil {
 		slog.Warn("telegram: cannot send message", "error", err.Error())
 	}
 }
 
-func (h *MessageHandler) start(ctx context.Context, tgID, chatID int64) {
+func (h *MessageHandler) start(ctx context.Context, tgID, chatID int64) error {
 	if _, err := h.svc.GetLink(ctx, tgID); err == nil {
 		h.widget(ctx, tgID, chatID, "menu")
-		return
-	}
-	code, err := h.svc.CreateLinkCode(ctx, tgID, chatID)
-	if err != nil {
-		h.send(ctx, chatID, "Не удалось создать код привязки: "+apperr.From(err).Message)
-		return
-	}
-	h.send(ctx, chatID, "Если у вас уже есть аккаунт, привяжите его по ссылке (код действует 15 минут):\n"+h.svc.LinkURL(code)+"\nНовый аккаунт можно создать через /app.")
+		return nil
+	} else if !apperr.Is(err,"not_found") { return err }
+	return h.client.SendWebApp(ctx, chatID, h.svc.MiniAppURL())
 }
 
 func (h *MessageHandler) text(ctx context.Context, tgID, chatID int64, text string) {
@@ -164,7 +169,7 @@ func (h *MessageHandler) voice(ctx context.Context, tgID, chatID int64, v *Voice
 		h.send(ctx, chatID, "Ошибка: "+apperr.From(err).Message)
 		return
 	}
-	h.send(ctx, chatID, "🎤 Распознано: «"+text+"»\n\n"+answer.Text)
+	h.sendCard(ctx, chatID, "Ответ на голосовое сообщение", "🎤 Распознано: «"+text+"»\n\n"+answer.Text)
 	if answer.Widget != "" {
 		h.widget(ctx, tgID, chatID, answer.Widget)
 	}

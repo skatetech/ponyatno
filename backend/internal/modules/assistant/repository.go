@@ -285,7 +285,7 @@ func (r *PgRepository) PendingOAuthState(ctx context.Context, state string, user
 	return err
 }
 
-func (r *PgRepository) SavePendingTelegramGoogle(ctx context.Context, userID uuid.UUID, email string, refreshEnc []byte, expires time.Time) error {
+func (r *PgRepository) SavePendingTelegramGoogle(ctx context.Context, userID uuid.UUID, email string, refreshEnc []byte, expires time.Time) (uuid.UUID, error) {
 	return r.q.SavePendingTelegramGoogle(ctx, sqlcgen.SavePendingTelegramGoogleParams{
 		UserID: userID, Email: email, RefreshTokenEnc: refreshEnc, ExpiresAt: expires,
 	})
