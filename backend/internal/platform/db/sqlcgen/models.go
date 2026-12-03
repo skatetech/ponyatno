@@ -162,15 +162,16 @@ type File struct {
 }
 
 type GoogleAccount struct {
-	ID               uuid.UUID
-	UserID           uuid.UUID
-	Email            string
-	RefreshTokenEnc  []byte
-	Scopes           string
-	WorkCalendarID   string
-	FamilyCalendarID string
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	ID                uuid.UUID
+	UserID            uuid.UUID
+	Email             string
+	RefreshTokenEnc   []byte
+	Scopes            string
+	WorkCalendarID    string
+	FamilyCalendarID  string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	SelectedCalendars []byte
 }
 
 type GoogleOauthState struct {

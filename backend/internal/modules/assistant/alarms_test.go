@@ -160,3 +160,44 @@ func TestTickReenqueuesDue(t *testing.T) {
 }
 
 func (r *alarmRepo) CleanupTelegram(context.Context) error { return nil }
+
+func TestTickAcceptsSchedulerPayloadWithoutJobEnvelope(t *testing.T) {
+	repo := &alarmRepo{due: []sqlcgen.Alarm{{ID: uuid.New(), OwnerID: uuid.New(), Status: "scheduled"}}}
+	svc := NewService(repo, audit.NewMemory())
+	j := &fakeJobs{}
+	svc.SetJobs(j)
+	reg := queue.NewRegistry()
+	tracked := jobs.NewService(nil, nil, reg, nil, nil)
+	svc.RegisterJobs(tracked, reg)
+	if err := reg.Dispatch(ctx, TaskTick, nil); err != nil {
+		t.Fatalf("scheduler payload: %v", err)
+	}
+	if j.calls != 1 {
+		t.Fatalf("due alarm not re-enqueued: %d", j.calls)
+	}
+}
+
+func TestYakutskOverridesSavedAndConfiguredTimezone(t *testing.T) {
+	repo := &alarmRepo{link: &sqlcgen.TelegramLink{UserID: uuid.New(), ChatID: 42, Timezone: "Europe/Moscow"}}
+	svc := NewService(repo, audit.NewMemory())
+	svc.SetJobs(&fakeJobs{})
+	svc.SetWeb("https://example.test", "bot", "UTC")
+	p := reqctx.NewPrincipal(repo.link.UserID, "a@example.com", PermWrite)
+	alarm, err := svc.SetAlarm(ctx, p, SetAlarmRequest{Time: "09:00", Date: "2030-12-10"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := time.Date(2030, 12, 10, 0, 0, 0, 0, time.UTC)
+	if !alarm.FireAt.Equal(want) {
+		t.Fatalf("09:00 Yakutsk must be midnight UTC: %v", alarm.FireAt)
+	}
+	loc := svc.location(ctx, p.UserID)
+	now := time.Date(2030, 12, 9, 18, 0, 0, 0, time.UTC)
+	start, end, err := dayBounds(now, loc, "today")
+	if err != nil || !start.Equal(time.Date(2030, 12, 9, 15, 0, 0, 0, time.UTC)) || end.Sub(start) != 24*time.Hour {
+		t.Fatalf("Yakutsk day: %v %v %v", start, end, err)
+	}
+	if svc.tz != "Asia/Yakutsk" {
+		t.Fatalf("new links would use %s", svc.tz)
+	}
+}

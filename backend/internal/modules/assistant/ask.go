@@ -2,7 +2,6 @@ package assistant
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -60,7 +59,8 @@ func (s *Service) GetLinkByUser(ctx context.Context, userID uuid.UUID) (sqlcgen.
 	return s.repo.GetLinkByUser(ctx, userID)
 }
 
-func (s *Service) MiniAppURL() string { return s.webURL + "/mini-app/assistant" }
+// A versioned URL makes Telegram reopen updated settings instead of a cached page.
+func (s *Service) MiniAppURL() string { return s.webURL + "/mini-app/assistant?v=calendars-3" }
 
 // principalFor rebuilds the user's effective permissions for a headless call.
 func (s *Service) principalFor(ctx context.Context, link sqlcgen.TelegramLink) (context.Context, *reqctx.Principal, error) {
@@ -91,7 +91,8 @@ func (s *Service) MailText(ctx context.Context, link sqlcgen.TelegramLink) (stri
 }
 
 type TelegramReply struct {
-	Text string
+	Text          string
+	Confirmations []CalendarConfirmation
 }
 
 // Ask runs the agent for a linked Telegram user.
@@ -113,7 +114,7 @@ func (s *Service) Ask(ctx context.Context, link sqlcgen.TelegramLink, text strin
 	}
 	ex, err := s.agent.Chat(ctx, p, req)
 	if err != nil {
-		return TelegramReply{}, err
+		return s.pendingCalendarReply(ctx, p, err)
 	}
 	if link.ConversationID == nil {
 		_ = s.repo.SetConversation(ctx, link.TelegramUserID, ex.ConversationID)
@@ -122,14 +123,5 @@ func (s *Service) Ask(ctx context.Context, link sqlcgen.TelegramLink, text strin
 	if err != nil {
 		return TelegramReply{}, err
 	}
-	if resp.Execution.Status == agent.StatusWaitingForApproval {
-		return TelegramReply{Text: "Это действие требует подтверждения. Откройте приложение через /app."}, nil
-	}
-	if resp.Message != nil && resp.Message.Content != "" {
-		return TelegramReply{Text: resp.Message.Content}, nil
-	}
-	if resp.Execution.Error != "" {
-		return TelegramReply{}, apperr.Internal(fmt.Errorf("agent: %s", resp.Execution.Error))
-	}
-	return TelegramReply{Text: "Не удалось получить ответ. Попробуйте ещё раз."}, nil
+	return s.telegramReply(ctx, p, resp)
 }

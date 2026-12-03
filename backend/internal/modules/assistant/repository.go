@@ -141,9 +141,33 @@ func (r *PgRepository) SetOffset(ctx context.Context, offset int64) error {
 
 // ---- google accounts / oauth states ----
 
+// Calendar aliases must not change while an execution can still use a displayed
+// approval. The same user row lock is held when creating agent executions.
+func lockCalendarSettings(ctx context.Context, q *sqlcgen.Queries, userID uuid.UUID) error {
+	if _, err := q.LockUserCalendarSettings(ctx, userID); err != nil {
+		return err
+	}
+	n, err := q.CountCalendarSettingsBlockers(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return apperr.Conflict("google_calendar_action_pending", "Сначала завершите действие бота или отмените ожидающее подтверждение, затем измените календари или подключение Google.")
+	}
+	return nil
+}
 func (r *PgRepository) UpsertAccount(ctx context.Context, userID uuid.UUID, email string, refreshEnc []byte, scopes, work, family string) (sqlcgen.GoogleAccount, error) {
-	return r.q.UpsertGoogleAccount(ctx, sqlcgen.UpsertGoogleAccountParams{
-		UserID: userID, Email: email, RefreshTokenEnc: refreshEnc, Scopes: scopes, WorkCalendarID: work, FamilyCalendarID: family})
+	var account sqlcgen.GoogleAccount
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		q := r.q.WithTx(tx)
+		if err := lockCalendarSettings(ctx, q, userID); err != nil {
+			return err
+		}
+		var err error
+		account, err = q.UpsertGoogleAccount(ctx, sqlcgen.UpsertGoogleAccountParams{UserID: userID, Email: email, RefreshTokenEnc: refreshEnc, Scopes: scopes, WorkCalendarID: work, FamilyCalendarID: family})
+		return err
+	})
+	return account, err
 }
 
 func (r *PgRepository) GetAccount(ctx context.Context, userID uuid.UUID) (sqlcgen.GoogleAccount, error) {
@@ -152,6 +176,40 @@ func (r *PgRepository) GetAccount(ctx context.Context, userID uuid.UUID) (sqlcge
 		return sqlcgen.GoogleAccount{}, apperr.NotFound("google account")
 	}
 	return a, err
+}
+
+func (r *PgRepository) UpdateGoogleCalendars(ctx context.Context, userID uuid.UUID, token []byte, work, family string) (sqlcgen.GoogleAccount, error) {
+	var account sqlcgen.GoogleAccount
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		q := r.q.WithTx(tx)
+		if err := lockCalendarSettings(ctx, q, userID); err != nil {
+			return err
+		}
+		var err error
+		account, err = q.UpdateGoogleCalendars(ctx, sqlcgen.UpdateGoogleCalendarsParams{UserID: userID, RefreshTokenEnc: token, WorkCalendarID: work, FamilyCalendarID: family})
+		if db.IsNoRows(err) {
+			return apperr.Conflict("google_account_changed", "Подключение Google изменилось. Обновите список календарей.")
+		}
+		return err
+	})
+	return account, err
+}
+
+func (r *PgRepository) UpdateSelectedCalendars(ctx context.Context, userID uuid.UUID, token, calendars []byte) (sqlcgen.GoogleAccount, error) {
+	var account sqlcgen.GoogleAccount
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		q := r.q.WithTx(tx)
+		if err := lockCalendarSettings(ctx, q, userID); err != nil {
+			return err
+		}
+		var err error
+		account, err = q.UpdateSelectedGoogleCalendars(ctx, sqlcgen.UpdateSelectedGoogleCalendarsParams{UserID: userID, RefreshTokenEnc: token, SelectedCalendars: calendars})
+		if db.IsNoRows(err) {
+			return apperr.Conflict("google_account_changed", "Подключение Google изменилось. Обновите список календарей.")
+		}
+		return err
+	})
+	return account, err
 }
 
 func (r *PgRepository) ListAccounts(ctx context.Context) ([]sqlcgen.GoogleAccount, error) {
@@ -302,6 +360,9 @@ func (r *PgRepository) PendingTelegramGoogle(ctx context.Context, userID uuid.UU
 func (r *PgRepository) ConfirmTelegramGoogle(ctx context.Context, userID, confirmationID uuid.UUID, scopes, work, family string) error {
 	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		q := r.q.WithTx(tx)
+		if err := lockCalendarSettings(ctx, q, userID); err != nil {
+			return err
+		}
 		pending, err := q.TakePendingTelegramGoogle(ctx, sqlcgen.TakePendingTelegramGoogleParams{UserID: userID, ConfirmationID: confirmationID})
 		if db.IsNoRows(err) {
 			return apperr.NotFound("Google connection")

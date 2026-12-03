@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"github.com/jackc/pgx/v5"
 	"net/http"
@@ -196,4 +197,130 @@ func TestGoogleAuthURLAndCallbackState(t *testing.T) {
 
 func (r *googleRepo) GetIMAP(context.Context, uuid.UUID) (sqlcgen.ImapAccount, error) {
 	return sqlcgen.ImapAccount{}, pgx.ErrNoRows
+}
+
+func TestNormalizeCalendarID(t *testing.T) {
+	const id = "work-calendar@group.calendar.google.com"
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		if got := normalizeCalendarID(enc.EncodeToString([]byte(id))); got != id {
+			t.Errorf("decoded %q, want %q", got, id)
+		}
+	}
+	for _, raw := range []string{"primary", id, "invalid-id", "", base64.StdEncoding.EncodeToString([]byte("not a calendar")), base64.StdEncoding.EncodeToString([]byte("bad\n@calendar"))} {
+		if got := normalizeCalendarID(raw); got != raw {
+			t.Errorf("changed literal ID %q to %q", raw, got)
+		}
+	}
+	cfg := config.GoogleConfig{WorkCalendarID: base64.RawURLEncoding.EncodeToString([]byte(id)), FamilyCalendarID: "primary"}
+	if got := NewGoogle(cfg).cfg.WorkCalendarID; got != id {
+		t.Errorf("config ID: %q", got)
+	}
+}
+
+func TestEncodedCalendarIDsUseTheSameCalendarForReadsAndWrites(t *testing.T) {
+	ts := tokenServer(t)
+	defer ts.Close()
+	const id = "calendar@group.calendar.google.com"
+	var methods []string
+	cal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "calendarList") {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []map[string]string{{"id": id, "summary": "Работа", "accessRole": "owner"}}})
+			return
+		}
+		methods = append(methods, r.Method)
+		if !strings.HasPrefix(r.URL.Path, "/calendars/"+id+"/events") {
+			t.Errorf("wrong calendar path: %q", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodGet:
+			_, _ = w.Write([]byte(`{"items":[{"id":"event","summary":"Встреча","start":{"dateTime":"2026-12-04T10:00:00Z"},"end":{"dateTime":"2026-12-04T11:00:00Z"}}]}`))
+		case http.MethodPost:
+			_, _ = w.Write([]byte(`{"id":"event"}`))
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer cal.Close()
+	enc, _ := encryptToken(testKey, "refresh")
+	repo := &googleRepo{acc: &sqlcgen.GoogleAccount{UserID: uuid.New(), RefreshTokenEnc: enc, WorkCalendarID: base64.StdEncoding.EncodeToString([]byte(id))}, link: &sqlcgen.TelegramLink{Timezone: "UTC"}}
+	g := NewGoogle(config.GoogleConfig{ClientID: "x", ClientSecret: "y"})
+	g.oauth.Endpoint.TokenURL = ts.URL
+	g.CalendarBase = cal.URL
+	svc := NewService(repo, audit.NewMemory())
+	svc.SetGoogle(g, testKey)
+	p := reqctx.NewPrincipal(repo.acc.UserID, "a@example.com", PermRead, PermWrite)
+	ctx := context.Background()
+	if _, err := svc.ListEventsText(ctx, p, "today", "work"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateEventText(ctx, p, "work", "Встреча", "2026-12-04 10:00", "2026-12-04 11:00"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RescheduleEventText(ctx, p, "work", "event", "2026-12-04 12:00", "2026-12-04 13:00"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CancelEventText(ctx, p, "work", "event"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(methods, ",") != "GET,POST,PATCH,DELETE" {
+		t.Fatalf("calls: %v", methods)
+	}
+}
+
+type reminderRepo struct {
+	*googleRepo
+	reminders []struct {
+		calendar, event string
+		fire            time.Time
+	}
+}
+
+func (r *reminderRepo) ListAccounts(context.Context) ([]sqlcgen.GoogleAccount, error) {
+	return []sqlcgen.GoogleAccount{*r.acc}, nil
+}
+func (r *reminderRepo) CreateEventReminder(_ context.Context, _ uuid.UUID, _ int64, fire time.Time, _ string, cal, event string) (int64, error) {
+	r.reminders = append(r.reminders, struct {
+		calendar, event string
+		fire            time.Time
+	}{cal, event, fire})
+	return 1, nil
+}
+func TestCalendarRemindersDecodeSavedIDs(t *testing.T) {
+	token := tokenServer(t)
+	defer token.Close()
+	work, family := "work@group.calendar.google.com", "family@group.calendar.google.com"
+	start := time.Now().UTC().Add(31 * time.Minute).Truncate(time.Second)
+	var requested []string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cal := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/calendars/"), "/events")
+		requested = append(requested, cal)
+		if cal != work && cal != family {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": []googleEvent{{ID: cal, Summary: "Встреча", Start: googleTime{DateTime: start.Format(time.RFC3339)}, End: googleTime{DateTime: start.Add(time.Hour).Format(time.RFC3339)}}}})
+	}))
+	defer api.Close()
+	encrypted, _ := encryptToken(testKey, "refresh")
+	repo := &reminderRepo{googleRepo: &googleRepo{acc: &sqlcgen.GoogleAccount{UserID: uuid.New(), RefreshTokenEnc: encrypted, WorkCalendarID: base64.RawURLEncoding.EncodeToString([]byte(work)), FamilyCalendarID: base64.StdEncoding.EncodeToString([]byte(family))}, link: &sqlcgen.TelegramLink{ChatID: 42}}}
+	g := NewGoogle(config.GoogleConfig{ClientID: "x", ClientSecret: "y"})
+	g.oauth.Endpoint.TokenURL = token.URL
+	g.CalendarBase = api.URL
+	svc := NewService(repo, audit.NewMemory())
+	svc.SetGoogle(g, testKey)
+	svc.SetJobs(&fakeJobs{})
+	svc.calendarReminders(context.Background())
+	if len(requested) != 2 || requested[0] != work || requested[1] != family {
+		t.Fatalf("wrong calendar requests: %v", requested)
+	}
+	if len(repo.reminders) != 2 {
+		t.Fatalf("missing reminders: %v", repo.reminders)
+	}
+	for _, reminder := range repo.reminders {
+		if reminder.calendar != reminder.event || !reminder.fire.Equal(start.Add(-30*time.Minute)) {
+			t.Fatalf("wrong reminder: %+v", reminder)
+		}
+	}
 }

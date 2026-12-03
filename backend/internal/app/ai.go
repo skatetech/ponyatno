@@ -14,6 +14,7 @@ import (
 	"boilerplate/internal/modules/files"
 	"boilerplate/internal/modules/health"
 	"boilerplate/internal/modules/items"
+	"boilerplate/internal/platform/config"
 	mw "boilerplate/internal/platform/middleware"
 	"boilerplate/internal/platform/observability"
 	"boilerplate/internal/shared/pagination"
@@ -51,7 +52,7 @@ func (a *App) wireAI(ctx context.Context, storage files.Storage) error {
 func (a *App) registerLocalTools() {
 	a.Tools.MustRegister(tools.Tool{
 		Name:        "current_time",
-		Description: "Returns the current date and time. Optional IANA timezone, e.g. Europe/Moscow.",
+		Description: "Returns the current date and time. Defaults to Asia/Yakutsk (UTC+9). Optional explicit IANA timezone.",
 		Permission:  ai.PermUse,
 		Schema:      json.RawMessage(`{"type":"object","properties":{"timezone":{"type":"string","description":"IANA timezone name"}}}`),
 		Handler: func(_ context.Context, args json.RawMessage) (string, error) {
@@ -59,7 +60,7 @@ func (a *App) registerLocalTools() {
 				Timezone string `json:"timezone"`
 			}
 			_ = json.Unmarshal(args, &in)
-			loc := time.UTC
+			loc := time.FixedZone(config.AssistantTimezone, 9*60*60)
 			if in.Timezone != "" {
 				l, err := time.LoadLocation(in.Timezone)
 				if err != nil {

@@ -235,7 +235,7 @@ func (a *App) RunWorker(ctx context.Context) {
 	sched.Add(queue.Periodic{Name: auth.TaskCleanup, Interval: time.Hour,
 		Task: queue.Task{Type: auth.TaskCleanup}, Opts: []queue.Option{queue.InQueue(queue.Low)}})
 	sched.Add(queue.Periodic{Name: assistant.TaskTick, Interval: time.Minute,
-		Task: queue.Task{Type: assistant.TaskTick}, Opts: []queue.Option{queue.InQueue(queue.Low)}})
+		Task: queue.Task{Type: assistant.TaskTick}, Opts: []queue.Option{queue.InQueue(queue.Low), queue.MaxRetry(1), queue.Timeout(2 * time.Minute)}})
 	wg.Add(1)
 	go func() { defer wg.Done(); sched.Run(ctx) }()
 	if a.Redis.Configured() {

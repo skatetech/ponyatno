@@ -14,6 +14,9 @@ import (
 	"github.com/joho/godotenv"
 )
 
+// AssistantTimezone is fixed for the current Yakutsk demo.
+const AssistantTimezone = "Asia/Yakutsk"
+
 type Config struct {
 	Env      string // local | production
 	HTTPAddr string
@@ -48,7 +51,7 @@ type Config struct {
 	Google           GoogleConfig
 	STT              STTConfig
 	TokenEncKey      string  // hex-encoded 32-byte AES key for OAuth refresh tokens
-	AssistantTZ      string  // default IANA timezone for alarms/time parsing
+	AssistantTZ      string  // fixed demo IANA timezone for alarms/time parsing
 	AdminTelegramIDs []int64 // Telegram ids granted the admin role on login
 	MCPConfigPath    string
 	// AgentConfigPath points at agent.json (prompt, tools policy, limits);
@@ -248,7 +251,7 @@ func Load() (*Config, error) {
 			MaxBytes:       int64(integer("STT_MAX_MB", 20, fail)) << 20,
 		},
 		TokenEncKey: str("TOKEN_ENC_KEY", ""),
-		AssistantTZ: str("ASSISTANT_DEFAULT_TZ", "Europe/Moscow"),
+		AssistantTZ: AssistantTimezone,
 		Limits: LimitsConfig{
 			GlobalIPPerMin: integer("RATE_LIMIT_IP_PER_MIN", 300, fail),
 			UserPerMin:     integer("RATE_LIMIT_USER_PER_MIN", 240, fail),

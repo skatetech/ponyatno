@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/oauth2"
 
@@ -24,6 +27,7 @@ var googleEndpoint = oauth2.Endpoint{
 var googleScopes = []string{
 	"openid", "email",
 	"https://www.googleapis.com/auth/calendar.events",
+	"https://www.googleapis.com/auth/calendar.calendarlist.readonly",
 	"https://www.googleapis.com/auth/gmail.readonly",
 }
 
@@ -38,7 +42,28 @@ type Google struct {
 	UserinfoBase string
 }
 
+// Calendar sharing links carry base64 IDs in cid; the API expects the decoded ID.
+func normalizeCalendarID(id string) string {
+	id = strings.TrimSpace(id)
+	for _, enc := range []*base64.Encoding{base64.RawURLEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.StdEncoding} {
+		decoded, err := enc.DecodeString(id)
+		if err != nil {
+			continue
+		}
+		candidate := string(decoded)
+		if utf8.Valid(decoded) && strings.Count(candidate, "@") == 1 && strings.IndexFunc(candidate, unicode.IsSpace) == -1 && strings.IndexFunc(candidate, unicode.IsControl) == -1 {
+			parts := strings.SplitN(candidate, "@", 2)
+			if parts[0] != "" && parts[1] != "" {
+				return candidate
+			}
+		}
+	}
+	return id
+}
+
 func NewGoogle(cfg config.GoogleConfig) *Google {
+	cfg.WorkCalendarID = normalizeCalendarID(cfg.WorkCalendarID)
+	cfg.FamilyCalendarID = normalizeCalendarID(cfg.FamilyCalendarID)
 	return &Google{
 		cfg: cfg,
 		oauth: &oauth2.Config{
@@ -87,7 +112,7 @@ func (g *Google) do(ctx context.Context, method, rawURL, accessToken string, bod
 	defer func() { _ = resp.Body.Close() }()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return apperr.New(http.StatusBadGateway, "google_error", fmt.Sprintf("Google API HTTP %d", resp.StatusCode))
+		return apperr.New(http.StatusBadGateway, "google_error", fmt.Sprintf("Google API HTTP %d", resp.StatusCode)).WithDetails(map[string]int{"upstream_status": resp.StatusCode})
 	}
 	if out != nil && len(data) > 0 {
 		return json.Unmarshal(data, out)
@@ -152,6 +177,17 @@ func (g *Google) ListEvents(ctx context.Context, accessToken, calendarID string,
 		out = append(out, CalEvent{ID: e.ID, Summary: e.Summary, Start: start, End: end, AllDay: allDay})
 	}
 	return out, nil
+}
+
+func (g *Google) GetEvent(ctx context.Context, accessToken, calendarID, eventID string, loc *time.Location) (CalEvent, error) {
+	var e googleEvent
+	u := fmt.Sprintf("%s/calendars/%s/events/%s", g.CalendarBase, url.PathEscape(calendarID), url.PathEscape(eventID))
+	if err := g.do(ctx, http.MethodGet, u, accessToken, nil, &e); err != nil {
+		return CalEvent{}, err
+	}
+	start, allDay := parseGoogleTime(e.Start, loc)
+	end, _ := parseGoogleTime(e.End, loc)
+	return CalEvent{ID: e.ID, Summary: e.Summary, Start: start, End: end, AllDay: allDay}, nil
 }
 
 func (g *Google) CreateEvent(ctx context.Context, accessToken, calendarID, summary string, start, end time.Time, desc string) (CalEvent, error) {

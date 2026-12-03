@@ -113,7 +113,7 @@ func DefaultConfig() Config {
 		Memory: MemoryConfig{Enabled: true, MaxItems: 200, InjectTopK: 6},
 		Tools: ToolPolicy{
 			Allow:           []string{"*"},
-			RequireApproval: []string{"memory_forget", "*delete*", "*remove*", "*write*", "*send*"},
+			RequireApproval: []string{"memory_forget", "*delete*", "*remove*", "*write*", "*send*", "calendar_reschedule_event", "calendar_cancel_event"},
 		},
 	}
 }

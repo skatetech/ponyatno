@@ -387,6 +387,28 @@ paths:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/AssistantStatus" } } } }
         "400": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+  /api/v1/assistant/google/calendars:
+    get:
+      tags: [assistant]
+      summary: List the caller's writable Google calendars and current selection (assistant:read)
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/CalendarSettings" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    put:
+      tags: [assistant]
+      summary: Select any number of writable calendars from the caller's Google account (assistant:write)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SetCalendarsRequest" } } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/CalendarSettings" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /api/v1/assistant/google/auth-url:
     get:
       tags: [assistant]
@@ -1068,6 +1090,29 @@ components:
         work_calendar_id: { type: string }
         family_calendar_id: { type: string }
         stt_enabled: { type: boolean }
+    GoogleCalendar:
+      type: object
+      required: [id, name, description, primary, access_role]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        description: { type: string }
+        primary: { type: boolean }
+        access_role: { type: string, enum: [owner, writer] }
+    CalendarSettings:
+      type: object
+      required: [items, selected]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/GoogleCalendar" } }
+        selected: { type: array, items: { $ref: "#/components/schemas/GoogleCalendar" } }
+    SetCalendarsRequest:
+      type: object
+      required: [calendar_ids]
+      properties:
+        calendar_ids:
+          type: array
+          uniqueItems: true
+          items: { type: string, minLength: 1, maxLength: 1024 }
     GoogleAuthURL:
       type: object
       required: [url]

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -101,6 +102,33 @@ func titleFrom(msg string) string {
 // Chat validates the request, records the user turn and starts an
 // execution. It returns as soon as the execution is queued.
 func (s *Service) Chat(ctx context.Context, p *reqctx.Principal, req ChatRequest) (Execution, error) {
+	return s.start(ctx, p, req, nil)
+}
+
+// RequestTool routes deterministic commands through the same approval, lease and
+// recovery machinery as model tool calls, without asking the model to pick a tool.
+func (s *Service) RequestTool(ctx context.Context, p *reqctx.Principal, req ChatRequest, name string, args json.RawMessage) (Execution, error) {
+	t, ok := s.reg.Get(name)
+	if !ok || !s.policy.Visible(name) {
+		return Execution{}, apperr.NotFound("tool")
+	}
+	if t.Permission != "" && !p.Can(t.Permission) {
+		return Execution{}, apperr.MissingPermission(t.Permission)
+	}
+	if s.policy.Decide(name).Action != ActionApprove {
+		return Execution{}, apperr.BadRequest("tool does not require confirmation")
+	}
+	validated, err := s.rt.exec.Validate(t, args)
+	if err != nil {
+		return Execution{}, apperr.BadRequest("invalid tool arguments")
+	}
+	req.Mode = ModeDirect
+	noRAG := false
+	req.UseRAG = &noRAG
+	return s.start(ctx, p, req, &ToolCallRef{ID: "command_" + uuid.NewString(), Name: name, Arguments: validated})
+}
+
+func (s *Service) start(ctx context.Context, p *reqctx.Principal, req ChatRequest, initial *ToolCallRef) (Execution, error) {
 	if err := s.model.ChatProvider().Ready(); err != nil {
 		return Execution{}, err
 	}
@@ -156,6 +184,11 @@ func (s *Service) Chat(ctx context.Context, p *reqctx.Principal, req ChatRequest
 	s.audit.Record(ctx, audit.Event{Action: "agent.execution.create", ResourceType: "agent_execution", ResourceID: ex.ID.String(),
 		Metadata: map[string]any{"conversation_id": conv.ID.String(), "mode": ex.Mode, "use_rag": useRAG,
 			"input_chars": utf8.RuneCountInString(req.Message)}})
+	if initial != nil {
+		if _, err := s.repo.InsertMessage(ctx, Message{ConversationID: conv.ID, ExecutionID: &ex.ID, Role: RoleAssistant, ToolCalls: []ToolCallRef{*initial}}); err != nil {
+			return Execution{}, err
+		}
+	}
 	s.mgr.Start(ex.ID)
 	return ex, nil
 }
@@ -337,6 +370,18 @@ func (s *Service) ListApprovals(ctx context.Context, p *reqctx.Principal, status
 		return nil, 0, apperr.Validation(map[string]string{"status": "must be pending, approved, rejected or expired"})
 	}
 	return s.repo.ListApprovals(ctx, p.UserID, status, pg)
+}
+
+// Approval exposes only confirmations owned by the current principal.
+func (s *Service) Approval(ctx context.Context, p *reqctx.Principal, id uuid.UUID) (Approval, error) {
+	a, err := s.repo.GetApproval(ctx, id)
+	if err != nil {
+		return Approval{}, err
+	}
+	if a.UserID != p.UserID {
+		return Approval{}, apperr.NotFound("approval")
+	}
+	return a, nil
 }
 
 // Decide approves or rejects a pending action. The client must send the

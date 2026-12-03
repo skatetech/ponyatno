@@ -18,7 +18,7 @@ const helpText = "Я личный ассистент. Спрашивайте о 
 	"• «Поставь будильник на 7:00»\n\n" +
 	"Команды: /start — меню, /link — привязать существующий аккаунт, /list — покупки, /todo — дела, /today — календарь, /mail — почта, /alarms — будильники, /settings — настройки, /app — приложение.\n\n" +
 	"Ввод: /buy название, /task название, /alarm ЧЧ:ММ текст, /findmail запрос.\n" +
-	"Календарь: /newevent work | название | ГГГГ-ММ-ДД ЧЧ:ММ, /moveevent work | код | ГГГГ-ММ-ДД ЧЧ:ММ, /cancelevent work | код | да. Для семейного календаря используйте family."
+	"Календарь: /newevent ID календаря | название | ГГГГ-ММ-ДД ЧЧ:ММ, /moveevent ID календаря | код | ГГГГ-ММ-ДД ЧЧ:ММ, /cancelevent ID календаря | код. Перенос и удаление требуют подтверждения кнопкой. Список доступных календарей можно спросить у бота."
 
 // MessageHandler routes Telegram updates to the assistant domain.
 type MessageHandler struct {
@@ -31,6 +31,9 @@ func NewMessageHandler(svc *assistant.Service, client *Client) *MessageHandler {
 }
 
 func (h *MessageHandler) Handle(ctx context.Context, u Update) error {
+	if u.CallbackQuery != nil {
+		return h.callback(ctx, u.CallbackQuery)
+	}
 	if u.Message == nil {
 		return nil
 	}
@@ -51,7 +54,7 @@ func (h *MessageHandler) Handle(ctx context.Context, u Update) error {
 			if err != nil || h.svc.CompleteMiniAppGoogle(ctx, tgID, id) != nil {
 				h.send(ctx, chatID, "Ссылка подтверждения недействительна. Начните подключение заново через /app.")
 			} else {
-				h.send(ctx, chatID, "Google подключён.")
+				h.send(ctx, chatID, "Google подключён. Откройте /settings и добавьте нужные календари кнопкой +.")
 			}
 			return nil
 		}
@@ -137,7 +140,7 @@ func (h *MessageHandler) text(ctx context.Context, tgID, chatID int64, text stri
 		h.send(ctx, chatID, "Ошибка: "+apperr.From(err).Message)
 		return
 	}
-	h.send(ctx, chatID, answer.Text)
+	h.reply(ctx, chatID, answer)
 }
 
 func (h *MessageHandler) voice(ctx context.Context, tgID, chatID int64, v *Voice) {
@@ -171,7 +174,8 @@ func (h *MessageHandler) voice(ctx context.Context, tgID, chatID int64, v *Voice
 		h.send(ctx, chatID, "Ошибка: "+apperr.From(err).Message)
 		return
 	}
-	h.send(ctx, chatID, "🎤 Распознано: «"+text+"»\n\n"+answer.Text)
+	answer.Text = "🎤 Распознано: «" + text + "»\n\n" + answer.Text
+	h.reply(ctx, chatID, answer)
 }
 
 func (h *MessageHandler) commandAction(ctx context.Context, tgID, chatID, updateID int64, action, input string) error {
@@ -220,7 +224,14 @@ func (h *MessageHandler) commandAction(ctx context.Context, tgID, chatID, update
 			h.screen(ctx, tgID, chatID, "alarms")
 			return nil
 		}
-	case "/newevent", "/moveevent", "/cancelevent":
+	case "/moveevent", "/cancelevent":
+		var reply assistant.TelegramReply
+		reply, err = h.svc.ConfirmCalendarCommand(ctx, link, action, input)
+		if err == nil {
+			h.reply(ctx, chatID, reply)
+			return nil
+		}
+	case "/newevent":
 		var result string
 		result, err = h.svc.TelegramCalendarAction(ctx, link, action, input)
 		if err == nil {

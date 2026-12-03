@@ -90,3 +90,14 @@ func TestEmbedProviderAndProxies(t *testing.T) {
 		t.Fatalf("anthropic without an embeddings key falls back to mock, got %s", c.AI.EmbedProvider)
 	}
 }
+
+func TestAssistantTimezoneIsFixedToYakutsk(t *testing.T) {
+	set(t, map[string]string{"APP_ENV": "local", "DATABASE_URL": "postgres://localhost/app", "ASSISTANT_DEFAULT_TZ": "Europe/Moscow"})
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AssistantTZ != "Asia/Yakutsk" {
+		t.Fatalf("demo timezone must be Yakutsk: %s", cfg.AssistantTZ)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"boilerplate/internal/modules/audit"
+	"boilerplate/internal/platform/config"
 	"boilerplate/internal/platform/db/sqlcgen"
 	"boilerplate/internal/shared/apperr"
 	"boilerplate/internal/shared/reqctx"
@@ -40,6 +41,8 @@ type Repository interface {
 
 	UpsertAccount(ctx context.Context, userID uuid.UUID, email string, refreshEnc []byte, scopes, work, family string) (sqlcgen.GoogleAccount, error)
 	GetAccount(ctx context.Context, userID uuid.UUID) (sqlcgen.GoogleAccount, error)
+	UpdateGoogleCalendars(context.Context, uuid.UUID, []byte, string, string) (sqlcgen.GoogleAccount, error)
+	UpdateSelectedCalendars(context.Context, uuid.UUID, []byte, []byte) (sqlcgen.GoogleAccount, error)
 	ListAccounts(ctx context.Context) ([]sqlcgen.GoogleAccount, error)
 	DeleteAccount(ctx context.Context, userID uuid.UUID) error
 	CreateState(ctx context.Context, state string, userID uuid.UUID, expires time.Time) (sqlcgen.GoogleOauthState, error)
@@ -81,7 +84,7 @@ type Service struct {
 }
 
 func NewService(repo Repository, rec audit.Recorder) *Service {
-	return &Service{repo: repo, audit: rec, tz: "Europe/Moscow"}
+	return &Service{repo: repo, audit: rec, tz: config.AssistantTimezone}
 }
 
 // SetAgent wires the LLM agent and permission loader for headless Ask calls.
@@ -90,12 +93,9 @@ func (s *Service) SetAgent(a AgentRunner, perms PermissionLoader) { s.agent, s.p
 // SetSender wires the outbound Telegram sender (used by alarm delivery).
 func (s *Service) SetSender(sender Sender) { s.sender = sender }
 
-// SetWeb configures the SPA link target, bot username and default timezone.
-func (s *Service) SetWeb(webURL, botUsername, tz string) {
+// SetWeb keeps its timezone argument for compatibility; the demo uses Yakutsk for every account.
+func (s *Service) SetWeb(webURL, botUsername, _ string) {
 	s.webURL, s.botUsername = webURL, botUsername
-	if tz != "" {
-		s.tz = tz
-	}
 }
 
 // SetSTTEnabled reports whether voice transcription is configured.

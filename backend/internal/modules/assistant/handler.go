@@ -199,6 +199,6 @@ func (h *Handler) googleCallback(w http.ResponseWriter, r *http.Request) error {
 		http.Redirect(w, r, "https://t.me/"+h.svc.botUsername+"?start=google_"+id.String(), http.StatusFound)
 		return nil
 	}
-	_, _ = w.Write([]byte("Google подключён. Вернитесь в Telegram."))
+	http.Redirect(w, r, strings.TrimRight(h.svc.WebURL(), "/")+"/assistant?connected=1", http.StatusFound)
 	return nil
 }

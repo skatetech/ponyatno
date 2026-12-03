@@ -53,7 +53,9 @@ INSERT INTO google_accounts (user_id, email, refresh_token_enc, scopes, work_cal
 VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (user_id) DO UPDATE SET
     email = EXCLUDED.email, refresh_token_enc = EXCLUDED.refresh_token_enc, scopes = EXCLUDED.scopes,
-    work_calendar_id = EXCLUDED.work_calendar_id, family_calendar_id = EXCLUDED.family_calendar_id, updated_at = now()
+    work_calendar_id = CASE WHEN google_accounts.email <> '' AND google_accounts.email = EXCLUDED.email THEN google_accounts.work_calendar_id ELSE EXCLUDED.work_calendar_id END,
+    selected_calendars = CASE WHEN google_accounts.email <> '' AND google_accounts.email = EXCLUDED.email THEN google_accounts.selected_calendars ELSE '[]'::jsonb END,
+    family_calendar_id = CASE WHEN google_accounts.email <> '' AND google_accounts.email = EXCLUDED.email THEN google_accounts.family_calendar_id ELSE EXCLUDED.family_calendar_id END, updated_at = now()
 RETURNING *;
 
 -- name: GetGoogleAccount :one
@@ -171,3 +173,20 @@ SELECT * FROM imap_accounts WHERE user_id=$1;
 
 -- name: DeleteIMAP :exec
 DELETE FROM imap_accounts WHERE user_id=$1;
+
+-- name: UpdateGoogleCalendars :one
+UPDATE google_accounts
+SET work_calendar_id = $3, family_calendar_id = $4, selected_calendars = '[]'::jsonb, updated_at = now()
+WHERE user_id = $1 AND refresh_token_enc = $2
+RETURNING *;
+
+-- name: LockUserCalendarSettings :one
+SELECT id FROM users WHERE id = $1 FOR UPDATE;
+
+-- name: CountCalendarSettingsBlockers :one
+SELECT count(*) FROM agent_executions
+WHERE user_id = $1 AND status IN ('PENDING','RUNNING','WAITING_FOR_TOOL','WAITING_FOR_APPROVAL');
+
+-- name: UpdateSelectedGoogleCalendars :one
+UPDATE google_accounts SET selected_calendars = $3, work_calendar_id = '', family_calendar_id = '', updated_at = now()
+WHERE user_id = $1 AND refresh_token_enc = $2 RETURNING *;

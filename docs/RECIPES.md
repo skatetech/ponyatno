@@ -149,11 +149,11 @@ a.Tools.MustRegister(tools.Tool{
 
 | Провайдер | Переменные |
 |---|---|
-| mock (по умолчанию) | `AI_PROVIDER=mock` |
+| mock (без внешнего API) | `AI_PROVIDER=mock` |
 | OpenAI | `AI_PROVIDER=openai_compat`, `AI_API_KEY=sk-…`, `AI_MODEL=gpt-4o-mini` |
 | OpenRouter | `AI_PROVIDER=openai_compat`, `AI_BASE_URL=https://openrouter.ai/api/v1`, `AI_API_KEY`, `AI_MODEL=<id модели из каталога OpenRouter>` |
 | Ollama (локально) | `AI_PROVIDER=openai_compat`, `AI_BASE_URL=http://host.docker.internal:11434/v1`, `AI_MODEL=llama3.1`, `AI_EMBED_MODEL=nomic-embed-text` |
-| RouterAI | `AI_PROVIDER=openai_compat`, `AI_BASE_URL=https://routerai.ru/api/v1`, `AI_API_KEY`, `AI_MODEL=~deepseek/deepseek-v4-flash-latest`; цена зависит от апстрима: `AI_ROUTE_ORDER=<tag1>,<tag2>` + `AI_ROUTE_ALLOW_FALLBACKS=false` (теги: `curl https://routerai.ru/api/v1/models/deepseek/deepseek-v4-flash-latest/endpoints`, провайдер должен поддерживать `tools`). Эмбеддинги проверены: `AI_EMBED_PROVIDER=openai_compat` + `AI_EMBED_MODEL=cohere/embed-5-fast` отвечает 200 (2026-11-20); для других моделей проверяйте живой загрузкой документа |
+| GigaChat (конкурс) | `AI_PROVIDER=openai_compat`, `AI_BASE_URL=https://contest.ctai.dev/v1`, `AI_API_KEY=<ключ команды>`, `AI_MODEL=GigaChat/GigaChat-4-37B-A3`. Точный список моделей: `GET /v1/models`. |
 | Anthropic | `AI_PROVIDER=anthropic`, `ANTHROPIC_API_KEY=…`, `ANTHROPIC_MODEL=claude-opus-5-5` |
 
 - У Anthropic нет API эмбеддингов. Для RAG задайте `AI_EMBED_PROVIDER=openai_compat` с `AI_API_KEY`/`AI_BASE_URL`/`AI_EMBED_MODEL` или оставьте `mock` (работает без сети, подходит для демо).

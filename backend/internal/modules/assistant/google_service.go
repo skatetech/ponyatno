@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
@@ -73,7 +74,7 @@ func (s *Service) GoogleCallback(ctx context.Context, code, state string) (uuid.
 		return s.repo.SavePendingTelegramGoogle(ctx, st.UserID, email, enc, time.Now().Add(10*time.Minute))
 	}
 	scopes := strings.Join(googleScopes, " ")
-	if _, err := s.repo.UpsertAccount(ctx, st.UserID, email, enc, scopes, s.google.cfg.WorkCalendarID, s.google.cfg.FamilyCalendarID); err != nil {
+	if _, err := s.repo.UpsertAccount(ctx, st.UserID, email, enc, scopes, "", ""); err != nil {
 		return uuid.Nil, err
 	}
 	s.audit.Record(ctx, audit.Event{Action: "assistant.google.connect", ResourceType: "google_account", ResourceID: st.UserID.String(),
@@ -100,21 +101,81 @@ func (s *Service) accountToken(ctx context.Context, userID uuid.UUID) (string, s
 	return access, acc, nil
 }
 
-func calendarID(acc sqlcgen.GoogleAccount, which string) (string, string, error) {
-	switch which {
-	case "work":
-		if acc.WorkCalendarID == "" {
-			return "", "", apperr.BadRequest("рабочий календарь не настроен (GOOGLE_WORK_CALENDAR_ID)")
-		}
-		return acc.WorkCalendarID, "Работа", nil
-	case "family":
-		if acc.FamilyCalendarID == "" {
-			return "", "", apperr.BadRequest("семейный календарь не настроен (GOOGLE_FAMILY_CALENDAR_ID)")
-		}
-		return acc.FamilyCalendarID, "Семья", nil
-	default:
-		return "", "", apperr.BadRequest("calendar must be work or family")
+// Calendar names may change in Google; refresh metadata without changing saved settings.
+// Older tokens can still operate known IDs while the user renews CalendarList consent.
+func (s *Service) calendarAccountToken(ctx context.Context, userID uuid.UUID) (string, sqlcgen.GoogleAccount, error) {
+	access, account, err := s.accountToken(ctx, userID)
+	if err != nil {
+		return access, account, err
 	}
+	items, listErr := s.google.Calendars(ctx, access)
+	if listErr != nil {
+		return access, account, nil
+	}
+	selected := connectedCalendars(account)
+	seen := map[string]bool{}
+	fresh := []GoogleCalendar{}
+	for _, saved := range selected {
+		id := canonicalCalendarSelection(saved.ID, items)
+		for _, c := range items {
+			if c.ID == id {
+				if normalizeCalendarID(account.WorkCalendarID) == normalizeCalendarID(saved.ID) {
+					account.WorkCalendarID = id
+				}
+				if normalizeCalendarID(account.FamilyCalendarID) == normalizeCalendarID(saved.ID) {
+					account.FamilyCalendarID = id
+				}
+				saved = c
+				break
+			}
+		}
+		if !seen[saved.ID] {
+			fresh = append(fresh, saved)
+			seen[saved.ID] = true
+		}
+	}
+	account.SelectedCalendars, _ = json.Marshal(fresh)
+	return access, account, nil
+}
+
+func calendarID(acc sqlcgen.GoogleAccount, which string) (string, string, error) {
+	// Preserve exact legacy arguments for approvals issued before the migration.
+	if which == "work" && acc.WorkCalendarID != "" {
+		which = acc.WorkCalendarID
+	}
+	if which == "family" && acc.FamilyCalendarID != "" {
+		which = acc.FamilyCalendarID
+	}
+	which = normalizeCalendarID(which)
+	var matches []GoogleCalendar
+	for _, c := range connectedCalendars(acc) {
+		if normalizeCalendarID(c.ID) == which || (which == "primary" && c.Primary) {
+			return normalizeCalendarID(c.ID), c.Name, nil
+		}
+		if strings.EqualFold(c.Name, which) {
+			matches = append(matches, c)
+		}
+	}
+	if len(matches) == 1 {
+		return normalizeCalendarID(matches[0].ID), matches[0].Name, nil
+	}
+	if len(matches) > 1 {
+		return "", "", apperr.BadRequest("Несколько календарей с таким названием. Используйте ID из calendar_list_calendars")
+	}
+	return "", "", apperr.BadRequest("Календарь не подключён. Получите calendar_list_calendars или добавьте календарь в /settings")
+}
+
+// A pending destructive call must never resolve a mutable calendar name.
+func calendarMutationID(acc sqlcgen.GoogleAccount, which string) (string, string, error) {
+	if (which == "work" && acc.WorkCalendarID != "") || (which == "family" && acc.FamilyCalendarID != "") {
+		return calendarID(acc, which)
+	}
+	for _, c := range connectedCalendars(acc) {
+		if normalizeCalendarID(c.ID) == normalizeCalendarID(which) || (which == "primary" && c.Primary) {
+			return calendarID(acc, which)
+		}
+	}
+	return "", "", apperr.BadRequest("Для переноса и удаления используйте точный ID из calendar_list_calendars, а не название календаря")
 }
 
 func dayBounds(now time.Time, loc *time.Location, rangeStr string) (time.Time, time.Time, error) {
@@ -140,38 +201,35 @@ type labeledEvent struct {
 
 // listEvents merges events from the selected calendars, sorted by time.
 func (s *Service) listEvents(ctx context.Context, p *reqctx.Principal, rangeStr, calStr string) ([]labeledEvent, error) {
-	access, acc, err := s.accountToken(ctx, p.UserID)
+	access, acc, err := s.calendarAccountToken(ctx, p.UserID)
 	if err != nil {
 		return nil, err
+	}
+	if len(connectedCalendars(acc)) == 0 {
+		return nil, apperr.BadRequest("Добавьте календарь кнопкой + в настройках /settings")
 	}
 	loc := s.location(ctx, p.UserID)
 	min, max, err := dayBounds(time.Now(), loc, rangeStr)
 	if err != nil {
 		return nil, err
 	}
-	var which []string
-	switch calStr {
-	case "work":
-		which = []string{"work"}
-	case "family":
-		which = []string{"family"}
-	case "both", "":
-		which = []string{"work", "family"}
-	default:
-		return nil, apperr.BadRequest("calendar must be work, family or both")
+	selected := connectedCalendars(acc)
+	if calStr != "" && calStr != "all" && calStr != "both" {
+		id, label, err := calendarID(acc, calStr)
+		if err != nil {
+			return nil, err
+		}
+		selected = []GoogleCalendar{{ID: id, Name: label}}
 	}
 	var all []labeledEvent
-	for _, w := range which {
-		id, label, err := calendarID(acc, w)
-		if err != nil {
-			continue // a missing calendar is skipped, not fatal
-		}
+	for _, c := range selected {
+		id, label := normalizeCalendarID(c.ID), c.Name
 		events, err := s.google.ListEvents(ctx, access, id, min, max, loc)
 		if err != nil {
 			return nil, err
 		}
 		for _, e := range events {
-			all = append(all, labeledEvent{CalEvent: e, label: label, calendar: w})
+			all = append(all, labeledEvent{CalEvent: e, label: label, calendar: id})
 		}
 	}
 	sort.SliceStable(all, func(i, j int) bool { return all[i].Start.Before(all[j].Start) })
@@ -213,7 +271,7 @@ func parseEventTime(str string, loc *time.Location) (time.Time, error) {
 }
 
 func (s *Service) CreateEventText(ctx context.Context, p *reqctx.Principal, cal, title, startStr, endStr string) (string, error) {
-	access, acc, err := s.accountToken(ctx, p.UserID)
+	access, acc, err := s.calendarAccountToken(ctx, p.UserID)
 	if err != nil {
 		return "", err
 	}
@@ -242,11 +300,11 @@ func (s *Service) CreateEventText(ctx context.Context, p *reqctx.Principal, cal,
 }
 
 func (s *Service) RescheduleEventText(ctx context.Context, p *reqctx.Principal, cal, eventID, startStr, endStr string) (string, error) {
-	access, acc, err := s.accountToken(ctx, p.UserID)
+	access, acc, err := s.calendarAccountToken(ctx, p.UserID)
 	if err != nil {
 		return "", err
 	}
-	id, _, err := calendarID(acc, cal)
+	id, _, err := calendarMutationID(acc, cal)
 	if err != nil {
 		return "", err
 	}
@@ -269,11 +327,11 @@ func (s *Service) RescheduleEventText(ctx context.Context, p *reqctx.Principal, 
 }
 
 func (s *Service) CancelEventText(ctx context.Context, p *reqctx.Principal, cal, eventID string) (string, error) {
-	access, acc, err := s.accountToken(ctx, p.UserID)
+	access, acc, err := s.calendarAccountToken(ctx, p.UserID)
 	if err != nil {
 		return "", err
 	}
-	id, _, err := calendarID(acc, cal)
+	id, _, err := calendarMutationID(acc, cal)
 	if err != nil {
 		return "", err
 	}
@@ -326,34 +384,25 @@ func (s *Service) TelegramCalendarAction(ctx context.Context, link sqlcgen.Teleg
 	for i := range fields {
 		fields[i] = strings.TrimSpace(fields[i])
 	}
-	if action == "/cancelevent" {
-		if len(fields) == 3 && fields[1] != "" && strings.EqualFold(fields[2], "да") {
-			return s.CancelEventText(ctx, p, fields[0], fields[1])
-		}
-		return "", apperr.BadRequest("Для подтверждения отправьте /cancelevent календарь | код события | да")
+	if action != "/newevent" {
+		return "", apperr.BadRequest("Перенос и удаление события требуют подтверждения кнопкой")
 	}
+
 	if len(fields) < 3 || len(fields) > 4 || fields[1] == "" {
-		return "", apperr.BadRequest("Формат: " + action + " work или family | название или код события | ГГГГ-ММ-ДД ЧЧ:ММ | конец (необязательно)")
+		return "", apperr.BadRequest("Формат: " + action + " ID календаря | название или код события | ГГГГ-ММ-ДД ЧЧ:ММ | конец (необязательно)")
 	}
 	end := ""
 	if len(fields) == 4 {
 		end = fields[3]
 	}
-	switch action {
-	case "/newevent":
-		return s.CreateEventText(ctx, p, fields[0], fields[1], fields[2], end)
-	case "/moveevent":
-		return s.RescheduleEventText(ctx, p, fields[0], fields[1], fields[2], end)
-	default:
-		return "", apperr.BadRequest("Неизвестное действие")
-	}
+	return s.CreateEventText(ctx, p, fields[0], fields[1], fields[2], end)
 }
 
 func (s *Service) confirmTelegramGoogle(ctx context.Context, p *reqctx.Principal, confirmationID uuid.UUID) error {
 	if s.google == nil || !s.google.Enabled() {
 		return apperr.Unavailable("google_not_configured", "Интеграция Google не настроена")
 	}
-	err := s.repo.ConfirmTelegramGoogle(ctx, p.UserID, confirmationID, strings.Join(googleScopes, " "), s.google.cfg.WorkCalendarID, s.google.cfg.FamilyCalendarID)
+	err := s.repo.ConfirmTelegramGoogle(ctx, p.UserID, confirmationID, strings.Join(googleScopes, " "), "", "")
 	if err != nil {
 		return err
 	}

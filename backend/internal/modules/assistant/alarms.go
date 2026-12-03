@@ -10,6 +10,7 @@ import (
 
 	"boilerplate/internal/modules/audit"
 	"boilerplate/internal/modules/jobs"
+	"boilerplate/internal/platform/config"
 	"boilerplate/internal/platform/db/sqlcgen"
 	"boilerplate/internal/platform/queue"
 	"boilerplate/internal/shared/apperr"
@@ -63,16 +64,9 @@ func resolveFireAt(now time.Time, loc *time.Location, timeStr, dateStr string) (
 	return fire, nil
 }
 
-func (s *Service) location(ctx context.Context, userID uuid.UUID) *time.Location {
-	tz := s.tz
-	if link, err := s.repo.GetLinkByUser(ctx, userID); err == nil && link.Timezone != "" {
-		tz = link.Timezone
-	}
-	loc, err := time.LoadLocation(tz)
-	if err != nil {
-		return time.UTC
-	}
-	return loc
+// The demo temporarily uses Yakutsk for everyone, including previously linked accounts.
+func (s *Service) location(_ context.Context, _ uuid.UUID) *time.Location {
+	return time.FixedZone(config.AssistantTimezone, 9*60*60)
 }
 
 // SetAlarm schedules a delayed Telegram message. Time arithmetic happens on the
@@ -126,9 +120,13 @@ func (s *Service) CancelAlarm(ctx context.Context, p *reqctx.Principal, id uuid.
 }
 
 // RegisterJobs wires alarm delivery and the catch-up tick into the queue.
-func (s *Service) RegisterJobs(j *jobs.Service) {
+func (s *Service) RegisterJobs(j *jobs.Service, reg *queue.Registry) {
 	j.Register(TaskAlarmFire, s.alarmFireJob, queue.MaxRetry(3), queue.Timeout(time.Minute))
-	j.Register(TaskTick, s.tickJob, queue.MaxRetry(1), queue.Timeout(2*time.Minute))
+	// Scheduler tasks have no jobs envelope; register them directly like other cleanup tasks.
+	reg.Register(TaskTick, func(ctx context.Context, _ []byte) error {
+		_, err := s.tickJob(ctx, nil)
+		return err
+	})
 }
 
 func (s *Service) alarmFireJob(ctx context.Context, run *jobs.Run) (any, error) {
@@ -214,7 +212,8 @@ func (s *Service) calendarReminders(ctx context.Context) {
 		if err != nil {
 			continue
 		}
-		for _, cal := range []struct{ id, label string }{{acc.WorkCalendarID, "Работа"}, {acc.FamilyCalendarID, "Семья"}} {
+		for _, selected := range connectedCalendars(acc) {
+			cal := struct{ id, label string }{normalizeCalendarID(selected.ID), selected.Name}
 			if cal.id == "" {
 				continue
 			}

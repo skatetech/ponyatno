@@ -87,7 +87,7 @@ func (c *Client) call(ctx context.Context, method string, payload any, out any) 
 
 // GetUpdates long-polls for new message updates starting at offset.
 func (c *Client) GetUpdates(ctx context.Context, offset int64, timeoutSec int) ([]Update, error) {
-	payload := map[string]any{"timeout": timeoutSec, "allowed_updates": []string{"message"}}
+	payload := map[string]any{"timeout": timeoutSec, "allowed_updates": []string{"message", "callback_query"}}
 	if offset > 0 {
 		payload["offset"] = offset
 	}
@@ -104,14 +104,25 @@ func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) err
 		text = "…"
 	}
 
-	sendCaptions := func(part string) error {
+	text, entities := formatMessage(text)
+	if strings.TrimSpace(text) == "" {
+		text, entities = "…", nil
+	}
+
+	sendCaptions := func(part string, offset int) error {
 		if strings.TrimSpace(part) == "" {
 			return nil
 		}
 		for _, caption := range splitCaptions(part) {
-			if err := c.call(ctx, "sendMessage", map[string]any{"chat_id": chatID, "text": caption}, nil); err != nil {
+			payload := map[string]any{"chat_id": chatID, "text": caption}
+			length := textUnits(caption)
+			if formatted := captionEntities(entities, offset, length); len(formatted) > 0 {
+				payload["entities"] = formatted
+			}
+			if err := c.call(ctx, "sendMessage", payload, nil); err != nil {
 				return err
 			}
+			offset += length
 		}
 		return nil
 	}
@@ -126,7 +137,7 @@ func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) err
 		if err != nil || u.Hostname() == "" {
 			continue
 		}
-		if err := sendCaptions(text[start:match[0]]); err != nil {
+		if err := sendCaptions(text[start:match[0]], textUnits(text[:start])); err != nil {
 			return err
 		}
 		const label = "Открыть ссылку"
@@ -139,7 +150,7 @@ func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) err
 		}
 		start = match[1]
 	}
-	return sendCaptions(text[start:])
+	return sendCaptions(text[start:], textUnits(text[:start]))
 }
 
 var messageURL = regexp.MustCompile(`(?i)https?://[^[:space:]<>"\x{00a0}]+`)

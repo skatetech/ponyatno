@@ -5,8 +5,9 @@ package telegram
 
 // Update is a minimal getUpdates result for message updates.
 type Update struct {
-	UpdateID int64    `json:"update_id"`
-	Message  *Message `json:"message"`
+	UpdateID      int64          `json:"update_id"`
+	Message       *Message       `json:"message"`
+	CallbackQuery *CallbackQuery `json:"callback_query"`
 }
 
 type Message struct {
@@ -41,4 +42,19 @@ func (m *Message) SenderID() int64 {
 		return m.From.ID
 	}
 	return m.Chat.ID
+}
+
+// Callback messages are sent by the bot; the actor is CallbackQuery.From.
+type CallbackQuery struct {
+	ID      string   `json:"id"`
+	From    *User    `json:"from"`
+	Message *Message `json:"message"`
+	Data    string   `json:"data"`
+}
+
+func (u Update) chatMessage() *Message {
+	if u.CallbackQuery != nil {
+		return u.CallbackQuery.Message
+	}
+	return u.Message
 }

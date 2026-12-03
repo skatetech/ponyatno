@@ -11,6 +11,6 @@ func (a *App) wireAssistant() {
 	a.Assistant = assistant.NewService(assistant.NewRepository(a.Pool), a.Audit)
 	a.Assistant.SetJobs(a.Jobs)
 	a.Assistant.SetGoogle(assistant.NewGoogle(a.Cfg.Google), a.Cfg.TokenEncKey)
-	a.Assistant.RegisterJobs(a.Jobs)
+	a.Assistant.RegisterJobs(a.Jobs, a.Registry)
 	assistant.RegisterTools(a.Tools, a.Assistant)
 }

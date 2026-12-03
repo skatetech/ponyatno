@@ -152,6 +152,18 @@ func (q *Queries) ConsumeOAuthState(ctx context.Context, state string) (GoogleOa
 	return i, err
 }
 
+const countCalendarSettingsBlockers = `-- name: CountCalendarSettingsBlockers :one
+SELECT count(*) FROM agent_executions
+WHERE user_id = $1 AND status IN ('PENDING','RUNNING','WAITING_FOR_TOOL','WAITING_FOR_APPROVAL')
+`
+
+func (q *Queries) CountCalendarSettingsBlockers(ctx context.Context, userID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countCalendarSettingsBlockers, userID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createAlarm = `-- name: CreateAlarm :one
 INSERT INTO alarms (owner_id, chat_id, kind, fire_at, message, calendar_id, event_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, owner_id, chat_id, kind, fire_at, message, calendar_id, event_id, status, job_id, sent_at, created_at
@@ -425,7 +437,7 @@ func (q *Queries) GetAlarm(ctx context.Context, id uuid.UUID) (Alarm, error) {
 }
 
 const getGoogleAccount = `-- name: GetGoogleAccount :one
-SELECT id, user_id, email, refresh_token_enc, scopes, work_calendar_id, family_calendar_id, created_at, updated_at FROM google_accounts WHERE user_id = $1
+SELECT id, user_id, email, refresh_token_enc, scopes, work_calendar_id, family_calendar_id, created_at, updated_at, selected_calendars FROM google_accounts WHERE user_id = $1
 `
 
 func (q *Queries) GetGoogleAccount(ctx context.Context, userID uuid.UUID) (GoogleAccount, error) {
@@ -441,6 +453,7 @@ func (q *Queries) GetGoogleAccount(ctx context.Context, userID uuid.UUID) (Googl
 		&i.FamilyCalendarID,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SelectedCalendars,
 	)
 	return i, err
 }
@@ -638,7 +651,7 @@ func (q *Queries) ListDueAlarms(ctx context.Context, limit int32) ([]Alarm, erro
 }
 
 const listGoogleAccounts = `-- name: ListGoogleAccounts :many
-SELECT id, user_id, email, refresh_token_enc, scopes, work_calendar_id, family_calendar_id, created_at, updated_at FROM google_accounts
+SELECT id, user_id, email, refresh_token_enc, scopes, work_calendar_id, family_calendar_id, created_at, updated_at, selected_calendars FROM google_accounts
 `
 
 func (q *Queries) ListGoogleAccounts(ctx context.Context) ([]GoogleAccount, error) {
@@ -660,6 +673,7 @@ func (q *Queries) ListGoogleAccounts(ctx context.Context) ([]GoogleAccount, erro
 			&i.FamilyCalendarID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.SelectedCalendars,
 		); err != nil {
 			return nil, err
 		}
@@ -718,6 +732,17 @@ SELECT id FROM users WHERE id = $1 FOR UPDATE
 
 func (q *Queries) LockTelegramLinkOwner(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, lockTelegramLinkOwner, id)
+	var id_2 uuid.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
+const lockUserCalendarSettings = `-- name: LockUserCalendarSettings :one
+SELECT id FROM users WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockUserCalendarSettings(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockUserCalendarSettings, id)
 	var id_2 uuid.UUID
 	err := row.Scan(&id_2)
 	return id_2, err
@@ -901,6 +926,43 @@ func (q *Queries) TakePendingTelegramGoogle(ctx context.Context, arg TakePending
 	return i, err
 }
 
+const updateGoogleCalendars = `-- name: UpdateGoogleCalendars :one
+UPDATE google_accounts
+SET work_calendar_id = $3, family_calendar_id = $4, selected_calendars = '[]'::jsonb, updated_at = now()
+WHERE user_id = $1 AND refresh_token_enc = $2
+RETURNING id, user_id, email, refresh_token_enc, scopes, work_calendar_id, family_calendar_id, created_at, updated_at, selected_calendars
+`
+
+type UpdateGoogleCalendarsParams struct {
+	UserID           uuid.UUID
+	RefreshTokenEnc  []byte
+	WorkCalendarID   string
+	FamilyCalendarID string
+}
+
+func (q *Queries) UpdateGoogleCalendars(ctx context.Context, arg UpdateGoogleCalendarsParams) (GoogleAccount, error) {
+	row := q.db.QueryRow(ctx, updateGoogleCalendars,
+		arg.UserID,
+		arg.RefreshTokenEnc,
+		arg.WorkCalendarID,
+		arg.FamilyCalendarID,
+	)
+	var i GoogleAccount
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Email,
+		&i.RefreshTokenEnc,
+		&i.Scopes,
+		&i.WorkCalendarID,
+		&i.FamilyCalendarID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.SelectedCalendars,
+	)
+	return i, err
+}
+
 const updateListItem = `-- name: UpdateListItem :one
 UPDATE list_items SET title = $2, done = $3, updated_at = now() WHERE id = $1 RETURNING id, owner_id, list, title, done, created_at, updated_at
 `
@@ -926,13 +988,44 @@ func (q *Queries) UpdateListItem(ctx context.Context, arg UpdateListItemParams) 
 	return i, err
 }
 
+const updateSelectedGoogleCalendars = `-- name: UpdateSelectedGoogleCalendars :one
+UPDATE google_accounts SET selected_calendars = $3, work_calendar_id = '', family_calendar_id = '', updated_at = now()
+WHERE user_id = $1 AND refresh_token_enc = $2 RETURNING id, user_id, email, refresh_token_enc, scopes, work_calendar_id, family_calendar_id, created_at, updated_at, selected_calendars
+`
+
+type UpdateSelectedGoogleCalendarsParams struct {
+	UserID            uuid.UUID
+	RefreshTokenEnc   []byte
+	SelectedCalendars []byte
+}
+
+func (q *Queries) UpdateSelectedGoogleCalendars(ctx context.Context, arg UpdateSelectedGoogleCalendarsParams) (GoogleAccount, error) {
+	row := q.db.QueryRow(ctx, updateSelectedGoogleCalendars, arg.UserID, arg.RefreshTokenEnc, arg.SelectedCalendars)
+	var i GoogleAccount
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Email,
+		&i.RefreshTokenEnc,
+		&i.Scopes,
+		&i.WorkCalendarID,
+		&i.FamilyCalendarID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.SelectedCalendars,
+	)
+	return i, err
+}
+
 const upsertGoogleAccount = `-- name: UpsertGoogleAccount :one
 INSERT INTO google_accounts (user_id, email, refresh_token_enc, scopes, work_calendar_id, family_calendar_id)
 VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (user_id) DO UPDATE SET
     email = EXCLUDED.email, refresh_token_enc = EXCLUDED.refresh_token_enc, scopes = EXCLUDED.scopes,
-    work_calendar_id = EXCLUDED.work_calendar_id, family_calendar_id = EXCLUDED.family_calendar_id, updated_at = now()
-RETURNING id, user_id, email, refresh_token_enc, scopes, work_calendar_id, family_calendar_id, created_at, updated_at
+    work_calendar_id = CASE WHEN google_accounts.email <> '' AND google_accounts.email = EXCLUDED.email THEN google_accounts.work_calendar_id ELSE EXCLUDED.work_calendar_id END,
+    selected_calendars = CASE WHEN google_accounts.email <> '' AND google_accounts.email = EXCLUDED.email THEN google_accounts.selected_calendars ELSE '[]'::jsonb END,
+    family_calendar_id = CASE WHEN google_accounts.email <> '' AND google_accounts.email = EXCLUDED.email THEN google_accounts.family_calendar_id ELSE EXCLUDED.family_calendar_id END, updated_at = now()
+RETURNING id, user_id, email, refresh_token_enc, scopes, work_calendar_id, family_calendar_id, created_at, updated_at, selected_calendars
 `
 
 type UpsertGoogleAccountParams struct {
@@ -964,6 +1057,7 @@ func (q *Queries) UpsertGoogleAccount(ctx context.Context, arg UpsertGoogleAccou
 		&i.FamilyCalendarID,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SelectedCalendars,
 	)
 	return i, err
 }

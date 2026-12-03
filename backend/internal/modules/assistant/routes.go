@@ -21,6 +21,8 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(middleware.RequirePermission(PermWrite)).Delete("/imap", httpx.H(h.imapAccount))
 		r.With(middleware.RequirePermission(PermRead)).Get("/status", httpx.H(h.status))
 		r.With(middleware.RequirePermission(PermWrite)).Post("/link", httpx.H(h.link))
+		r.With(middleware.RequirePermission(PermRead)).Get("/google/calendars", httpx.H(h.googleCalendars))
+		r.With(middleware.RequirePermission(PermWrite)).Put("/google/calendars", httpx.H(h.googleCalendars))
 		r.With(middleware.RequirePermission(PermWrite)).Get("/google/auth-url", httpx.H(h.googleAuthURL))
 		r.With(middleware.RequirePermission(PermWrite)).Get("/google/telegram-auth-url", httpx.H(h.telegramGoogleStart))
 		r.With(middleware.RequirePermission(PermReadAny)).Get("/admin/users", httpx.H(h.adminUsers))

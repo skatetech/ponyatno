@@ -11,6 +11,7 @@ import (
 	"boilerplate/internal/modules/health"
 	"boilerplate/internal/modules/permissions"
 	"boilerplate/internal/modules/telegram"
+	"boilerplate/internal/platform/config"
 	"boilerplate/internal/shared/apperr"
 )
 
@@ -26,7 +27,7 @@ func (s telegramStore) UserIDByTelegram(ctx context.Context, tgID int64) (uuid.U
 }
 
 func (s telegramStore) LinkTelegram(ctx context.Context, tgID int64, userID uuid.UUID) error {
-	_, err := s.repo.CreateLink(ctx, tgID, tgID, userID, "Europe/Moscow")
+	_, err := s.repo.CreateLink(ctx, tgID, tgID, userID, config.AssistantTimezone)
 	return err
 }
 

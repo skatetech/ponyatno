@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"boilerplate/internal/modules/ai"
@@ -105,9 +106,14 @@ type Repository interface {
 	DeleteExpiredMemories(ctx context.Context) (int64, error)
 }
 
-type PgRepository struct{ q *sqlcgen.Queries }
+type PgRepository struct {
+	q    *sqlcgen.Queries
+	pool *pgxpool.Pool
+}
 
-func NewRepository(pool *pgxpool.Pool) *PgRepository { return &PgRepository{q: sqlcgen.New(pool)} }
+func NewRepository(pool *pgxpool.Pool) *PgRepository {
+	return &PgRepository{q: sqlcgen.New(pool), pool: pool}
+}
 
 func notFound(what string, err error) error {
 	if db.IsNoRows(err) {
@@ -312,15 +318,24 @@ func toExecution(e sqlcgen.AgentExecution) Execution {
 }
 
 func (r *PgRepository) CreateExecution(ctx context.Context, e Execution) (Execution, error) {
-	row, err := r.q.CreateAgentExecution(ctx, sqlcgen.CreateAgentExecutionParams{ConversationID: e.ConversationID,
-		UserID: e.UserID, Mode: e.Mode, Input: e.Input, Options: mustJSON(e.Options), RequestID: e.RequestID})
-	if err != nil {
-		if db.IsUnique(err) {
-			return Execution{}, errActiveExecution
+	var execution Execution
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		q := r.q.WithTx(tx)
+		// Serialize execution creation against changing Google calendar aliases.
+		if _, err := q.LockUserCalendarSettings(ctx, e.UserID); err != nil {
+			return err
 		}
-		return Execution{}, err
-	}
-	return toExecution(row), nil
+		row, err := q.CreateAgentExecution(ctx, sqlcgen.CreateAgentExecutionParams{ConversationID: e.ConversationID, UserID: e.UserID, Mode: e.Mode, Input: e.Input, Options: mustJSON(e.Options), RequestID: e.RequestID})
+		if err != nil {
+			if db.IsUnique(err) {
+				return errActiveExecution
+			}
+			return err
+		}
+		execution = toExecution(row)
+		return nil
+	})
+	return execution, err
 }
 
 func (r *PgRepository) GetExecution(ctx context.Context, id uuid.UUID) (Execution, error) {

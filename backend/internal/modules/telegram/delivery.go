@@ -34,7 +34,7 @@ func RegisterUpdates(q queue.Queue, registry *queue.Registry, handler *MessageHa
 }
 
 func (d *updateDelivery) Accept(ctx context.Context, update Update) error {
-	if update.Message == nil || update.Message.Chat.Type != "private" {
+	if update.chatMessage() == nil || update.chatMessage().Chat.Type != "private" {
 		return nil
 	}
 	payload, err := json.Marshal(update)
@@ -56,12 +56,12 @@ func (d *updateDelivery) run(ctx context.Context, payload []byte) error {
 	if err := json.Unmarshal(payload, &update); err != nil {
 		return fmt.Errorf("%w: invalid Telegram update", queue.ErrSkipRetry)
 	}
-	if update.Message == nil {
+	if update.chatMessage() == nil {
 		return nil
 	}
 	// Serialize each private conversation.
-	key := fmt.Sprintf("telegram:message:%d", update.Message.Chat.ID)
-	switch command(strings.TrimSpace(update.Message.Text)) {
+	key := fmt.Sprintf("telegram:message:%d", update.chatMessage().Chat.ID)
+	switch command(strings.TrimSpace(update.chatMessage().Text)) {
 	case "/buy", "/task":
 		// PostgreSQL records the receipt and the item in the same transaction.
 		return lock.With(ctx, d.locker, key, 30*time.Second, func(ctx context.Context) error {

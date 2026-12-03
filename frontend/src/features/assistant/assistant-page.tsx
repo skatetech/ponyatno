@@ -1,176 +1,164 @@
-import { Check, Link2, Mail, MessageSquare, Mic, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router'
+import { CalendarDays, Check, Mail, MessageCircle, ArrowUpRight } from 'lucide-react'
 import { toast } from 'sonner'
-import { useCan } from '@/features/auth/permissions'
-import { Button } from '@/shared/ui/button'
-import { Input } from '@/shared/ui/input'
-import { Field } from '@/shared/ui/label'
-import { ErrorState, LoadingState, PageHeader } from '@/shared/ui/states'
-import { useAssistantStatus, useGoogleConnect, useLinkTelegram } from './api'
-import { AssistantLists } from './list-panel'
+import { useAuthStore } from '@/features/auth/store'
+import { errorMessage } from '@/shared/api/client'
+import { CalendarSelector } from './calendar-settings'
+import { useAssistantStatus, useGoogleConnect, useLinkTelegram, useRefreshAssistantOnReturn } from './api'
 
-import { MemoryPanel } from '@/features/agent/panels'
-import { ImapPanel } from './imap-panel'
-
-function StatusRow({
-  ok,
-  icon: Icon,
-  label,
-  detail,
+function Connection({
+  icon,
+  title,
+  connected,
+  children,
 }: {
-  ok: boolean
-  icon: typeof Check
-  label: string
-  detail?: string
+  icon: ReactNode
+  title: string
+  connected: boolean
+  children: ReactNode
 }) {
   return (
-    <div className="flex items-center gap-3 rounded-lg border p-3">
-      <Icon className="size-5 text-muted-foreground" />
-      <div className="flex-1">
-        <p className="font-medium">{label}</p>
-        {detail && <p className="text-xs text-muted-foreground">{detail}</p>}
+    <section className="card connection">
+      <div className="card-heading">
+        <span className="service-icon">{icon}</span>
+        <h2>{title}</h2>
+        <span className={`badge ${connected ? 'connected' : ''}`}>
+          {connected && <Check size={12} />}
+          {connected ? 'Подключён' : 'Не подключён'}
+        </span>
       </div>
-      {ok ? <Check className="size-5 text-success" /> : <X className="size-5 text-muted-foreground" />}
-    </div>
+      {children}
+    </section>
   )
 }
-
 export default function AssistantPage() {
+  useRefreshAssistantOnReturn()
   const status = useAssistantStatus()
   const link = useLinkTelegram()
   const connect = useGoogleConnect()
+  const canWrite = useAuthStore((s) => s.user?.permissions.includes('assistant:write') ?? false)
   const [params, setParams] = useSearchParams()
   const [code, setCode] = useState(params.get('code') ?? '')
-  const [showLists, setShowLists] = useState(false)
-  const [showMemory, setShowMemory] = useState(false)
-  const [showImap, setShowImap] = useState(false)
-  const canUseAgent = useCan('agent:use')
-  const canWrite = useCan('assistant:write')
   const googleState = params.get('google_state')
   useEffect(() => {
-    if (params.get('connected')) {
+    if (!params.has('connected') && !params.has('error')) return
+    if (params.has('connected')) {
       toast.success('Google подключён')
-      params.delete('connected')
-      setParams(params, { replace: true })
-      status.refetch()
+      void status.refetch()
     }
-    if (params.get('error')) {
-      toast.error('Не удалось подключить Google')
-      params.delete('error')
-      setParams(params, { replace: true })
+    if (params.has('error')) toast.error('Не удалось подключить Google. Попробуйте ещё раз.')
+    setParams(
+      (previous) => {
+        const next = new URLSearchParams(previous)
+        next.delete('connected')
+        next.delete('error')
+        return next
+      },
+      { replace: true },
+    )
+  }, [params, setParams, status])
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    try {
+      await link.mutateAsync({ code: code.trim() })
+      setCode('')
+      setParams(
+        (previous) => {
+          const next = new URLSearchParams(previous)
+          next.delete('code')
+          return next
+        },
+        { replace: true },
+      )
+    } catch {
+      /* The form displays the mutation error. */
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
-  if (status.isPending) return <LoadingState />
-  if (status.isError || !status.data)
-    return <ErrorState error={status.error} onRetry={() => status.refetch()} />
+  }
+  if (status.isPending) return <p role="status">Загружаем подключения…</p>
+  if (status.isError)
+    return (
+      <section className="card" role="alert">
+        <h1>Не удалось загрузить подключения</h1>
+        <p>{errorMessage(status.error)}</p>
+        <button onClick={() => void status.refetch()}>Повторить</button>
+      </section>
+    )
   const s = status.data
-
   return (
     <>
-      <PageHeader
-        title="Ассистент"
-        description="Персональный AI-ассистент в Telegram: календари, почта, списки и будильники. Привяжите аккаунты ниже."
-      />
-      <div className="grid max-w-2xl gap-3">
-        <StatusRow
-          ok={s.telegram_linked}
-          icon={MessageSquare}
-          label="Telegram"
-          detail={s.telegram_linked ? 'Аккаунт привязан' : 'Отправьте боту /link и вставьте код'}
-        />
-        <StatusRow
-          ok={s.google_connected}
-          icon={Mail}
-          label="Google (Календарь + Почта)"
-          detail={s.google_connected ? s.google_email : 'Не подключён'}
-        />
-        <StatusRow
-          ok={s.stt_enabled}
-          icon={Mic}
-          label="Распознавание голоса (STT)"
-          detail={s.stt_enabled ? 'Включено' : 'Выключено (STT_PROVIDER)'}
-        />
-
-        {canWrite && !s.telegram_linked && (
-          <div className="rounded-lg border p-4">
-            <Field label="Код привязки из /link" htmlFor="link-code">
-              <div className="flex gap-2">
-                <Input
-                  id="link-code"
-                  value={code}
-                  onChange={(e) => setCode(e.target.value)}
-                  placeholder="Вставьте код"
-                />
-                <Button
-                  disabled={link.isPending || !code.trim()}
-                  onClick={() =>
-                    link.mutate(
-                      { code },
-                      {
-                        onSuccess: () => {
-                          toast.success('Telegram привязан')
-                          setCode('')
-                          params.delete('code')
-                          setParams(params, { replace: true })
-                        },
-                        onError: (e) => toast.error(e instanceof Error ? e.message : 'Ошибка'),
-                      },
-                    )
-                  }
-                >
-                  <Link2 /> Привязать
-                </Button>
-              </div>
-            </Field>
-          </div>
+      <div className="connections">
+        {!s.telegram_linked && (
+          <Connection icon={<MessageCircle />} title="Telegram" connected={false}>
+            <p>Отправьте боту /link и введите полученный код.</p>
+            {canWrite && !s.telegram_linked && (
+              <form onSubmit={submit} className="stack">
+                <label>
+                  Код привязки
+                  <input
+                    value={code}
+                    onChange={(e) => setCode(e.target.value)}
+                    autoComplete="off"
+                    placeholder="Код из Telegram"
+                    required
+                    maxLength={256}
+                  />
+                </label>
+                <button disabled={link.isPending || !code.trim()}>
+                  {link.isPending ? 'Подключаем…' : 'Подключить Telegram'}
+                  <ArrowUpRight size={16} />
+                </button>
+                {link.isError && (
+                  <p role="alert" className="error">
+                    {errorMessage(link.error)}
+                  </p>
+                )}
+              </form>
+            )}
+          </Connection>
         )}
-
-        {canWrite && (!s.google_connected || googleState) && (
-          <div className="rounded-lg border p-4">
-            <p className="mb-2 text-sm text-muted-foreground">
-              Подключите Google, чтобы ассистент читал календари (рабочий и семейный) и непрочитанные письма.
-            </p>
-            <Button
+        <Connection icon={<Mail />} title="Google" connected={s.google_connected}>
+          {s.google_connected && <p className="account-email">{s.google_email}</p>}
+          <div className="capabilities">
+            <span>
+              <Mail size={16} />
+              Чтение Gmail
+            </span>
+            <span>
+              <CalendarDays size={16} />
+              События Calendar
+            </span>
+          </div>
+          <p>Ассистент сможет читать почту, просматривать, создавать, переносить и удалять встречи.</p>
+          {s.google_connected && <CalendarSelector canWrite={canWrite} />}
+          {canWrite && (
+            <button
+              className={s.google_connected && !googleState ? 'button-secondary' : ''}
               disabled={connect.isPending}
-              onClick={() =>
-                connect.mutate(googleState ?? undefined, {
-                  onError: (e) => toast.error(e instanceof Error ? e.message : 'Ошибка'),
-                })
-              }
+              onClick={() => connect.mutate(googleState ?? undefined)}
             >
-              {googleState ? 'Продолжить подключение из Telegram' : 'Подключить Google'}
-            </Button>
-          </div>
-        )}
-
-        <Button variant="outline" aria-expanded={showImap} onClick={() => setShowImap(!showImap)}>
-          Настроить IMAP
-        </Button>
-        {showImap && <ImapPanel canWrite={canWrite} />}
-        {canUseAgent && (
-          <Button variant="outline" aria-expanded={showMemory} onClick={() => setShowMemory(!showMemory)}>
-            Память агента
-          </Button>
-        )}
-        {canUseAgent && showMemory && <MemoryPanel />}
-        {showLists ? (
-          <AssistantLists />
-        ) : (
-          <Button variant="outline" onClick={() => setShowLists(true)}>
-            Открыть списки
-          </Button>
-        )}
-
-        {s.google_connected && (s.work_calendar_id || s.family_calendar_id) && (
-          <div className="rounded-lg border p-4 text-sm text-muted-foreground">
-            <p>Рабочий календарь: {s.work_calendar_id || '—'}</p>
-            <p>Семейный календарь: {s.family_calendar_id || '—'}</p>
-          </div>
-        )}
+              {connect.isPending
+                ? 'Открываем Google…'
+                : googleState
+                  ? 'Продолжить подключение'
+                  : s.google_connected
+                    ? 'Подключить Google заново'
+                    : 'Подключить Google'}
+              <ArrowUpRight size={16} />
+            </button>
+          )}
+          {connect.isError && (
+            <p role="alert" className="error">
+              {errorMessage(connect.error)}
+            </p>
+          )}
+        </Connection>
       </div>
+      {!canWrite && (
+        <p className="notice">
+          У вас есть доступ к просмотру. Для подключения аккаунтов обратитесь к администратору.
+        </p>
+      )}
     </>
   )
 }

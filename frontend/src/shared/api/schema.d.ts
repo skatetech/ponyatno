@@ -1444,6 +1444,76 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/assistant/google/calendars": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the caller's writable Google calendars and current selection (assistant:read) */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["CalendarSettings"];
+                    };
+                };
+                400: components["responses"]["Error"];
+                401: components["responses"]["Error"];
+                403: components["responses"]["Error"];
+                503: components["responses"]["Error"];
+            };
+        };
+        /** Select any number of writable calendars from the caller's Google account (assistant:write) */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["SetCalendarsRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["CalendarSettings"];
+                    };
+                };
+                400: components["responses"]["Error"];
+                401: components["responses"]["Error"];
+                403: components["responses"]["Error"];
+                409: components["responses"]["Error"];
+                422: components["responses"]["Error"];
+                503: components["responses"]["Error"];
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/assistant/google/auth-url": {
         parameters: {
             query?: never;
@@ -3561,6 +3631,21 @@ export interface components {
             work_calendar_id: string;
             family_calendar_id: string;
             stt_enabled: boolean;
+        };
+        GoogleCalendar: {
+            id: string;
+            name: string;
+            description: string;
+            primary: boolean;
+            /** @enum {string} */
+            access_role: "owner" | "writer";
+        };
+        CalendarSettings: {
+            items: components["schemas"]["GoogleCalendar"][];
+            selected: components["schemas"]["GoogleCalendar"][];
+        };
+        SetCalendarsRequest: {
+            calendar_ids: string[];
         };
         GoogleAuthURL: {
             url: string;

@@ -3,6 +3,8 @@
 package integration
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -298,5 +300,75 @@ func TestImapAccountIsolation(t *testing.T) {
 	}
 	if _, err := repo.GetIMAP(ctx, owner.ID); !db.IsNoRows(err) {
 		t.Fatalf("deleted mailbox: %v", err)
+	}
+}
+
+func TestGoogleCalendarSelectionIsPerAccountAndSurvivesReconnect(t *testing.T) {
+	repo := assistant.NewRepository(pool)
+	owner, other := newUser(t), newUser(t)
+	if _, err := repo.UpsertAccount(ctx, owner.ID, "owner@example.com", []byte("token1"), "scopes", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.UpsertAccount(ctx, other.ID, "other@example.com", []byte("token2"), "scopes", "other-work", "other-family"); err != nil {
+		t.Fatal(err)
+	}
+	selected, err := repo.UpdateGoogleCalendars(ctx, owner.ID, []byte("token1"), "my-work", "my-family")
+	if err != nil || selected.WorkCalendarID != "my-work" {
+		t.Fatalf("select: %+v %v", selected, err)
+	}
+	if _, err := repo.UpdateGoogleCalendars(ctx, other.ID, []byte("token1"), "stolen", "stolen2"); !apperr.Is(err, "google_account_changed") {
+		t.Fatalf("foreign-token update: %v", err)
+	}
+	selected, err = repo.UpsertAccount(ctx, owner.ID, "owner@example.com", []byte("new-token"), "new-scopes", "", "")
+	if err != nil || selected.WorkCalendarID != "my-work" || selected.FamilyCalendarID != "my-family" {
+		t.Fatalf("reconnect lost selection: %+v %v", selected, err)
+	}
+	if _, err := repo.UpdateGoogleCalendars(ctx, owner.ID, []byte("token1"), "stale", "stale2"); !apperr.Is(err, "google_account_changed") {
+		t.Fatalf("stale-token update: %v", err)
+	}
+	selected, err = repo.UpsertAccount(ctx, owner.ID, "different@example.com", []byte("different-token"), "scopes", "", "")
+	if err != nil || selected.WorkCalendarID != "" || selected.FamilyCalendarID != "" {
+		t.Fatalf("different Google account inherited selection: %+v %v", selected, err)
+	}
+	unchanged, err := repo.GetAccount(ctx, other.ID)
+	if err != nil || unchanged.WorkCalendarID != "other-work" {
+		t.Fatalf("other user modified: %+v %v", unchanged, err)
+	}
+}
+
+func TestMultipleGoogleCalendarsPersistAndReconnect(t *testing.T) {
+	repo := assistant.NewRepository(pool)
+	owner, other := newUser(t), newUser(t)
+	if _, err := repo.UpsertAccount(ctx, owner.ID, "owner@example.com", []byte("token"), "scopes", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.UpsertAccount(ctx, other.ID, "other@example.com", []byte("other"), "scopes", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	selection := []byte(`[{"id":"a","name":"Здоровье"},{"id":"b","name":"Спорт"},{"id":"c","name":"Проекты"}]`)
+	selected, err := repo.UpdateSelectedCalendars(ctx, owner.ID, []byte("token"), selection)
+	if err != nil || !json.Valid(selected.SelectedCalendars) {
+		t.Fatalf("save: %v", err)
+	}
+	if _, err := repo.UpdateSelectedCalendars(ctx, other.ID, []byte("token"), selection); !apperr.Is(err, "google_account_changed") {
+		t.Fatalf("foreign: %v", err)
+	}
+	selected, err = repo.UpsertAccount(ctx, owner.ID, "owner@example.com", []byte("new"), "scopes", "", "")
+	if err != nil || !strings.Contains(string(selected.SelectedCalendars), "Спорт") {
+		t.Fatalf("reconnect: %+v %v", selected, err)
+	}
+	if _, err := repo.UpdateSelectedCalendars(ctx, owner.ID, []byte("token"), selection); !apperr.Is(err, "google_account_changed") {
+		t.Fatalf("stale: %v", err)
+	}
+	selected, err = repo.UpdateSelectedCalendars(ctx, owner.ID, []byte("new"), []byte(`[]`))
+	if err != nil || string(selected.SelectedCalendars) != "[]" || selected.WorkCalendarID != "" {
+		t.Fatalf("remove all: %+v %v", selected, err)
+	}
+	if _, err := repo.UpdateSelectedCalendars(ctx, owner.ID, []byte("new"), selection); err != nil {
+		t.Fatal(err)
+	}
+	selected, err = repo.UpsertAccount(ctx, owner.ID, "different@example.com", []byte("new2"), "scopes", "", "")
+	if err != nil || string(selected.SelectedCalendars) != "[]" {
+		t.Fatalf("different account inherited: %+v %v", selected, err)
 	}
 }
