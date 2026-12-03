@@ -1476,7 +1476,7 @@ export interface paths {
                 503: components["responses"]["Error"];
             };
         };
-        /** Select any number of writable calendars from the caller's Google account (assistant:write) */
+        /** Select two distinct writable calendars from the caller's Google account (assistant:write) */
         put: {
             parameters: {
                 query?: never;
@@ -3642,10 +3642,12 @@ export interface components {
         };
         CalendarSettings: {
             items: components["schemas"]["GoogleCalendar"][];
-            selected: components["schemas"]["GoogleCalendar"][];
+            work_calendar_id: string;
+            family_calendar_id: string;
         };
         SetCalendarsRequest: {
-            calendar_ids: string[];
+            work_calendar_id: string;
+            family_calendar_id: string;
         };
         GoogleAuthURL: {
             url: string;

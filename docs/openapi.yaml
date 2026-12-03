@@ -399,7 +399,7 @@ paths:
         "503": { $ref: "#/components/responses/Error" }
     put:
       tags: [assistant]
-      summary: Select any number of writable calendars from the caller's Google account (assistant:write)
+      summary: Select two distinct writable calendars from the caller's Google account (assistant:write)
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SetCalendarsRequest" } } } }
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/CalendarSettings" } } } }
@@ -1101,18 +1101,17 @@ components:
         access_role: { type: string, enum: [owner, writer] }
     CalendarSettings:
       type: object
-      required: [items, selected]
+      required: [items, work_calendar_id, family_calendar_id]
       properties:
         items: { type: array, items: { $ref: "#/components/schemas/GoogleCalendar" } }
-        selected: { type: array, items: { $ref: "#/components/schemas/GoogleCalendar" } }
+        work_calendar_id: { type: string }
+        family_calendar_id: { type: string }
     SetCalendarsRequest:
       type: object
-      required: [calendar_ids]
+      required: [work_calendar_id, family_calendar_id]
       properties:
-        calendar_ids:
-          type: array
-          uniqueItems: true
-          items: { type: string, minLength: 1, maxLength: 1024 }
+        work_calendar_id: { type: string, minLength: 1, maxLength: 1024 }
+        family_calendar_id: { type: string, minLength: 1, maxLength: 1024 }
     GoogleAuthURL:
       type: object
       required: [url]

@@ -19,6 +19,7 @@ import (
 	"boilerplate/internal/shared/apperr"
 	"boilerplate/internal/shared/reqctx"
 	"boilerplate/internal/shared/testutil"
+	"boilerplate/internal/shared/tools"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
@@ -41,6 +42,16 @@ func (r *calendarRepo) UpdateSelectedCalendars(_ context.Context, id uuid.UUID, 
 	}
 	r.updates++
 	r.account.SelectedCalendars = selected
+	return r.account, nil
+}
+func (r *calendarRepo) UpdateGoogleCalendars(_ context.Context, id uuid.UUID, token []byte, w, f string) (sqlcgen.GoogleAccount, error) {
+	if id != r.account.UserID || !bytes.Equal(token, r.account.RefreshTokenEnc) {
+		return sqlcgen.GoogleAccount{}, apperr.Conflict("google_account_changed", "changed")
+	}
+	r.updates++
+	r.account.WorkCalendarID = w
+	r.account.FamilyCalendarID = f
+	r.account.SelectedCalendars = []byte(`[]`)
 	return r.account, nil
 }
 func setupCalendarService(t *testing.T, api http.HandlerFunc) (*Service, *calendarRepo, *reqctx.Principal, *audit.Memory) {
@@ -72,10 +83,10 @@ func TestGoogleCalendarSelectionPermissionsAndOwnership(t *testing.T) {
 	list := testutil.Do(t, router(p), "GET", path, nil)
 	testutil.Want(t, list, 200)
 	data := testutil.Decode[CalendarSettings](t, list)
-	if len(data.Items) != 2 || len(data.Selected) != 0 {
+	if len(data.Items) != 2 || data.WorkCalendarID != "" {
 		t.Fatalf("server defaults leaked or readonly calendar offered: %+v", data)
 	}
-	for _, req := range []SetCalendarsRequest{{}, {CalendarIDs: []string{"a", "a"}}} {
+	for _, req := range []SetCalendarsRequest{{}, {WorkCalendarID: "a", FamilyCalendarID: "a"}} {
 		r := testutil.Do(t, router(p), "PUT", path, req)
 		testutil.Want(t, r, 422)
 		if testutil.ErrorCode(t, r) != "validation_failed" {
@@ -83,17 +94,17 @@ func TestGoogleCalendarSelectionPermissionsAndOwnership(t *testing.T) {
 		}
 	}
 	for _, family := range []string{"foreign-calendar", "readonly"} {
-		testutil.Want(t, testutil.Do(t, router(p), "PUT", path, SetCalendarsRequest{CalendarIDs: []string{"a@example.com", family}}), 400)
+		testutil.Want(t, testutil.Do(t, router(p), "PUT", path, SetCalendarsRequest{WorkCalendarID: "a@example.com", FamilyCalendarID: family}), 400)
 	}
 	alias := base64.RawURLEncoding.EncodeToString([]byte("a@example.com"))
-	testutil.Want(t, testutil.Do(t, router(p), "PUT", path, SetCalendarsRequest{CalendarIDs: []string{"primary", alias}}), 400)
-	r := testutil.Do(t, router(p), "PUT", path, SetCalendarsRequest{CalendarIDs: []string{"primary", "b@group.calendar.google.com"}})
+	testutil.Want(t, testutil.Do(t, router(p), "PUT", path, SetCalendarsRequest{WorkCalendarID: "primary", FamilyCalendarID: alias}), 400)
+	r := testutil.Do(t, router(p), "PUT", path, SetCalendarsRequest{WorkCalendarID: "primary", FamilyCalendarID: "b@group.calendar.google.com"})
 	testutil.Want(t, r, 200)
-	if !strings.Contains(string(repo.account.SelectedCalendars), "a@example.com") || repo.updates != 1 || len(rec.Events()) != 1 {
+	if repo.account.WorkCalendarID != "a@example.com" || repo.updates != 1 || len(rec.Events()) != 1 {
 		t.Fatalf("selection/audit not saved: %+v", repo.account)
 	}
 	read := reqctx.NewPrincipal(p.UserID, "", PermRead)
-	testutil.Want(t, testutil.Do(t, router(read), "PUT", path, SetCalendarsRequest{CalendarIDs: []string{"a@example.com", "b@group.calendar.google.com"}}), 403)
+	testutil.Want(t, testutil.Do(t, router(read), "PUT", path, SetCalendarsRequest{WorkCalendarID: "a@example.com", FamilyCalendarID: "b@group.calendar.google.com"}), 403)
 	testutil.Want(t, testutil.Do(t, router(nil), "GET", path, nil), 401)
 	testutil.Want(t, testutil.Do(t, router(reqctx.NewPrincipal(uuid.New(), "", PermRead)), "GET", path, nil), 400)
 	testutil.Want(t, testutil.Do(t, router(reqctx.NewPrincipal(p.UserID, "")), "GET", path, nil), 403)
@@ -164,22 +175,23 @@ func (r *oauthSelectionRepo) UpsertAccount(_ context.Context, _ uuid.UUID, _ str
 	return sqlcgen.GoogleAccount{}, nil
 }
 
-func TestAnyNumberOfCalendarsIncludingZero(t *testing.T) {
-	svc, repo, p, _ := setupCalendarService(t, func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"items": []map[string]string{
-			{"id": "one", "summary": "Здоровье", "accessRole": "owner"},
-			{"id": "two", "summary": "Спорт", "accessRole": "owner"},
-			{"id": "three", "summary": "Проекты", "accessRole": "writer"},
-		}})
-	})
-	for _, ids := range [][]string{{"one"}, {"one", "two", "three"}, {}} {
-		settings, err := svc.SetGoogleCalendars(context.Background(), p, SetCalendarsRequest{CalendarIDs: ids})
-		if err != nil || len(settings.Selected) != len(ids) {
-			t.Fatalf("save %v: %+v %v", ids, settings, err)
+func TestCalendarRolesRequireBothAndPreserveAssignments(t *testing.T) {
+	svc, repo, p, _ := setupCalendarService(t, calendarListAPI)
+	for _, req := range []SetCalendarsRequest{{WorkCalendarID: "a@example.com"}, {FamilyCalendarID: "b@group.calendar.google.com"}} {
+		if _, err := svc.SetGoogleCalendars(context.Background(), p, req); err == nil {
+			t.Fatal("accepted missing role")
 		}
-		if len(connectedCalendars(repo.account)) != len(ids) {
-			t.Fatal("saved list differs")
-		}
+	}
+	settings, err := svc.SetGoogleCalendars(context.Background(), p, SetCalendarsRequest{WorkCalendarID: "b@group.calendar.google.com", FamilyCalendarID: "a@example.com"})
+	if err != nil || settings.WorkCalendarID != "b@group.calendar.google.com" || settings.FamilyCalendarID != "a@example.com" {
+		t.Fatalf("roles not saved: %+v %v", settings, err)
+	}
+	loaded, err := svc.GoogleCalendars(context.Background(), p)
+	if err != nil || loaded.WorkCalendarID != settings.WorkCalendarID || loaded.FamilyCalendarID != settings.FamilyCalendarID {
+		t.Fatalf("roles lost: %+v %v", loaded, err)
+	}
+	if calendars := connectedCalendars(repo.account); len(calendars) != 2 || calendars[0].Name != "Работа" || calendars[1].Name != "Семья" {
+		t.Fatalf("role labels: %+v", calendars)
 	}
 }
 func TestCalendarIDsAndAmbiguousNames(t *testing.T) {
@@ -262,9 +274,9 @@ func TestLiveCalendarNamesAndLegacyPrimaryResolve(t *testing.T) {
 	})
 	repo.account.WorkCalendarID = "primary"
 	repo.account.SelectedCalendars = []byte(`[{"id":"primary","name":"Old name"}]`)
-	for _, selector := range []string{"actual@example.com", "Здоровье", "primary", "work"} {
+	for _, selector := range []string{"actual@example.com", "primary", "work"} {
 		result, err := svc.CreateEventText(context.Background(), p, selector, "Врач", "2030-01-01 10:00", "")
-		if err != nil || created != "/calendars/actual@example.com/events" || !strings.Contains(result, "[Здоровье]") {
+		if err != nil || created != "/calendars/actual@example.com/events" || !strings.Contains(result, "[Работа]") {
 			t.Fatalf("%s: %s %s %v", selector, created, result, err)
 		}
 	}
@@ -313,5 +325,39 @@ func TestCalendarApprovalPinsIDBeforeExternalRename(t *testing.T) {
 	deleted = ""
 	if _, err := svc.CancelEventText(context.Background(), p, "Общий", "same-event-id"); err == nil || deleted != "" {
 		t.Fatal("name-based destructive call was accepted")
+	}
+}
+
+func TestCalendarOverviewRequiresExplicitRoleAssignments(t *testing.T) {
+	svc, repo, p, _ := setupCalendarService(t, calendarListAPI)
+	repo.account.SelectedCalendars = []byte(`[{"id":"a@example.com","name":"Old selection"}]`)
+	if _, err := svc.ListEventsText(context.Background(), p, "today", "both"); err == nil {
+		t.Fatal("unassigned calendars treated as work/family")
+	}
+}
+
+func TestCalendarToolsKeepPendingIDApprovalsCompatible(t *testing.T) {
+	shared := tools.NewRegistry()
+	RegisterTools(shared, nil)
+	registry := agent.NewRegistry(shared)
+	executor := agent.NewExecutor(registry, 4000, nil)
+	for _, name := range []string{"calendar_cancel_event", "calendar_reschedule_event"} {
+		tool, ok := registry.Get(name)
+		if !ok {
+			t.Fatalf("missing %s", name)
+		}
+		for _, calendar := range []string{"work", "family", "saved-calendar@example.com"} {
+			args, _ := json.Marshal(map[string]string{"calendar": calendar, "event_id": "event", "start": "2030-01-01 10:00"})
+			if name == "calendar_cancel_event" {
+				args, _ = json.Marshal(map[string]string{"calendar": calendar, "event_id": "event"})
+			}
+			if _, err := executor.Validate(tool, args); err != nil {
+				t.Fatalf("%s %s: %v", name, calendar, err)
+			}
+		}
+	}
+	create, _ := registry.Get("calendar_create_event")
+	if _, err := executor.Validate(create, json.RawMessage(`{"calendar":"saved-calendar@example.com","title":"Event","start":"2030-01-01 10:00"}`)); err == nil {
+		t.Fatal("new events must use explicit work/family role")
 	}
 }

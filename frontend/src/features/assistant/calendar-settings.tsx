@@ -24,7 +24,7 @@ export function CalendarSelector({ canWrite }: { canWrite: boolean }) {
     )
   return (
     <CalendarForm
-      key={JSON.stringify(calendars.data.selected)}
+      key={`${calendars.data.work_calendar_id}:${calendars.data.family_calendar_id}`}
       settings={calendars.data}
       canWrite={canWrite}
       onRefresh={() => void calendars.refetch()}
@@ -40,15 +40,16 @@ function CalendarForm({
   canWrite: boolean
   onRefresh: () => void
 }) {
-  const [ids, setIDs] = useState(settings.selected.map((c) => c.id))
+  const [work, setWork] = useState(settings.work_calendar_id)
+  const [family, setFamily] = useState(settings.family_calendar_id)
   const [saved, setSaved] = useState(false)
   const save = useSaveGoogleCalendars()
-  const invalid = ids.some((id) => !id) || new Set(ids).size !== ids.length
+  const same = work !== '' && work === family
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (invalid) return
+    if (!work || !family || same) return
     try {
-      await save.mutateAsync({ calendar_ids: ids })
+      await save.mutateAsync({ work_calendar_id: work, family_calendar_id: family })
       setSaved(true)
       toast.success('Календари сохранены')
     } catch {
@@ -59,70 +60,61 @@ function CalendarForm({
     <form className="stack calendar-settings" onSubmit={submit}>
       <h3>Ваши календари</h3>
       <p>
-        Добавьте нужные календари. Ассистент выберет подходящий по названию и смыслу события, а если не уверен
-        — спросит.
+        Выберите два разных календаря: рабочий — для деловых встреч, семейный — для личных событий и семьи.
       </p>
-      {settings.items.length === 0 && (
+      {settings.items.length < 2 && (
         <p role="alert">
-          Нет календарей с правом изменения событий. Создайте календарь в Google Calendar или получите доступ,
-          затем обновите список.
+          Нужно два календаря с правом изменения событий. Создайте второй в Google Calendar или получите
+          доступ к семейному, затем обновите список.
         </p>
       )}
-      {ids.length === 0 && <p>Пока нет подключённых календарей. Нажмите «+ Добавить календарь».</p>}
-      {ids.map((id, index) => (
-        <div className="calendar-row" key={index}>
-          <label>
-            Календарь {index + 1}
-            <select
-              value={id}
-              disabled={!canWrite || save.isPending}
-              required
-              onChange={(e) => {
-                setIDs(ids.map((value, i) => (i === index ? e.target.value : value)))
-                setSaved(false)
-              }}
-            >
-              <option value="">Выберите календарь</option>
-              {settings.items.map((c) => (
-                <option key={c.id} value={c.id} disabled={c.id !== id && ids.includes(c.id)}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          {canWrite && (
-            <button
-              type="button"
-              className="button-secondary calendar-remove"
-              aria-label={`Убрать календарь ${index + 1}`}
-              disabled={save.isPending}
-              onClick={() => {
-                setIDs(ids.filter((_, i) => i !== index))
-                setSaved(false)
-              }}
-            >
-              ×
-            </button>
-          )}
-        </div>
-      ))}
+      <label>
+        Рабочий календарь
+        <select
+          value={work}
+          disabled={!canWrite || save.isPending}
+          required
+          onChange={(e) => {
+            setWork(e.target.value)
+            setSaved(false)
+          }}
+        >
+          <option value="">Выберите календарь</option>
+          {settings.items.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Семейный календарь
+        <select
+          value={family}
+          disabled={!canWrite || save.isPending}
+          required
+          onChange={(e) => {
+            setFamily(e.target.value)
+            setSaved(false)
+          }}
+        >
+          <option value="">Выберите календарь</option>
+          {settings.items.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {same && (
+        <p role="alert" className="error">
+          Рабочий и семейный календари должны различаться.
+        </p>
+      )}
       {canWrite && (
-        <>
-          <button
-            type="button"
-            className="button-secondary"
-            disabled={save.isPending || ids.length >= settings.items.length || ids.includes('')}
-            onClick={() => {
-              setIDs([...ids, ''])
-              setSaved(false)
-            }}
-          >
-            + Добавить календарь
-          </button>
-          <button disabled={save.isPending || invalid}>
-            {save.isPending ? 'Сохраняем…' : 'Сохранить календари'}
-          </button>
-        </>
+        <button disabled={save.isPending || !work || !family || same || settings.items.length < 2}>
+          {save.isPending ? 'Сохраняем…' : 'Сохранить календари'}
+        </button>
       )}
       <button type="button" className="button-secondary" onClick={onRefresh}>
         Обновить список календарей

@@ -200,6 +200,9 @@ func (s *Service) calendarReminders(ctx context.Context) {
 	}
 	now := time.Now()
 	for _, acc := range accounts {
+		if acc.WorkCalendarID == "" || acc.FamilyCalendarID == "" {
+			continue
+		}
 		link, err := s.repo.GetLinkByUser(ctx, acc.UserID)
 		if err != nil {
 			continue

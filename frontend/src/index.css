@@ -327,19 +327,3 @@ select:focus-visible {
   outline: 2px solid #b8e4a6;
   outline-offset: 4px;
 }
-
-.calendar-row {
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-  min-width: 0;
-}
-.calendar-row label {
-  flex: 1;
-}
-.calendar-remove {
-  flex-shrink: 0;
-  width: 44px;
-  padding: 8px;
-  font-size: 24px;
-}

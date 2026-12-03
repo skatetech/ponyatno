@@ -6,7 +6,9 @@ export const API = 'http://localhost:8080/api/v1'
 
 // /readyz is polled by the layout banner on every page.
 export const server = setupServer(
-  http.get(`${API}/assistant/google/calendars`, () => HttpResponse.json({ items: [], selected: [] })),
+  http.get(`${API}/assistant/google/calendars`, () =>
+    HttpResponse.json({ items: [], work_calendar_id: '', family_calendar_id: '' }),
+  ),
   http.get('http://localhost:8080/readyz', () => HttpResponse.json({ status: 'ok', checks: {} })),
 )
 

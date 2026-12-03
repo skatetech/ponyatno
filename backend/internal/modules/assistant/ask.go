@@ -60,7 +60,7 @@ func (s *Service) GetLinkByUser(ctx context.Context, userID uuid.UUID) (sqlcgen.
 }
 
 // A versioned URL makes Telegram reopen updated settings instead of a cached page.
-func (s *Service) MiniAppURL() string { return s.webURL + "/mini-app/assistant?v=calendars-3" }
+func (s *Service) MiniAppURL() string { return s.webURL + "/mini-app/assistant?v=calendar-roles-4" }
 
 // principalFor rebuilds the user's effective permissions for a headless call.
 func (s *Service) principalFor(ctx context.Context, link sqlcgen.TelegramLink) (context.Context, *reqctx.Principal, error) {

@@ -140,11 +140,27 @@ func (s *Service) calendarAccountToken(ctx context.Context, userID uuid.UUID) (s
 
 func calendarID(acc sqlcgen.GoogleAccount, which string) (string, string, error) {
 	// Preserve exact legacy arguments for approvals issued before the migration.
-	if which == "work" && acc.WorkCalendarID != "" {
+	if which == "work" {
+		if acc.WorkCalendarID == "" {
+			return "", "", apperr.BadRequest("Выберите рабочий календарь в /settings")
+		}
 		which = acc.WorkCalendarID
 	}
-	if which == "family" && acc.FamilyCalendarID != "" {
+	if which == "family" {
+		if acc.FamilyCalendarID == "" {
+			return "", "", apperr.BadRequest("Выберите семейный календарь в /settings")
+		}
 		which = acc.FamilyCalendarID
+	}
+	if which == "primary" {
+		var metadata []GoogleCalendar
+		_ = json.Unmarshal(acc.SelectedCalendars, &metadata)
+		for _, c := range metadata {
+			if c.Primary {
+				which = c.ID
+				break
+			}
+		}
 	}
 	which = normalizeCalendarID(which)
 	var matches []GoogleCalendar
@@ -160,13 +176,16 @@ func calendarID(acc sqlcgen.GoogleAccount, which string) (string, string, error)
 		return normalizeCalendarID(matches[0].ID), matches[0].Name, nil
 	}
 	if len(matches) > 1 {
-		return "", "", apperr.BadRequest("Несколько календарей с таким названием. Используйте ID из calendar_list_calendars")
+		return "", "", apperr.BadRequest("Название календаря неоднозначно. Укажите рабочий или семейный календарь")
 	}
-	return "", "", apperr.BadRequest("Календарь не подключён. Получите calendar_list_calendars или добавьте календарь в /settings")
+	return "", "", apperr.BadRequest("Выберите рабочий и семейный календари в /settings")
 }
 
 // A pending destructive call must never resolve a mutable calendar name.
 func calendarMutationID(acc sqlcgen.GoogleAccount, which string) (string, string, error) {
+	if which == "primary" {
+		return calendarID(acc, which)
+	}
 	if (which == "work" && acc.WorkCalendarID != "") || (which == "family" && acc.FamilyCalendarID != "") {
 		return calendarID(acc, which)
 	}
@@ -175,7 +194,7 @@ func calendarMutationID(acc sqlcgen.GoogleAccount, which string) (string, string
 			return calendarID(acc, which)
 		}
 	}
-	return "", "", apperr.BadRequest("Для переноса и удаления используйте точный ID из calendar_list_calendars, а не название календаря")
+	return "", "", apperr.BadRequest("Для переноса и удаления укажите work или family")
 }
 
 func dayBounds(now time.Time, loc *time.Location, rangeStr string) (time.Time, time.Time, error) {
@@ -205,8 +224,11 @@ func (s *Service) listEvents(ctx context.Context, p *reqctx.Principal, rangeStr,
 	if err != nil {
 		return nil, err
 	}
+	if (calStr == "" || calStr == "both") && (acc.WorkCalendarID == "" || acc.FamilyCalendarID == "") {
+		return nil, apperr.BadRequest("Выберите рабочий и семейный календари в настройках /settings")
+	}
 	if len(connectedCalendars(acc)) == 0 {
-		return nil, apperr.BadRequest("Добавьте календарь кнопкой + в настройках /settings")
+		return nil, apperr.BadRequest("Выберите рабочий и семейный календари в настройках /settings")
 	}
 	loc := s.location(ctx, p.UserID)
 	min, max, err := dayBounds(time.Now(), loc, rangeStr)

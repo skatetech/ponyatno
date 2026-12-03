@@ -54,7 +54,7 @@ func (h *MessageHandler) Handle(ctx context.Context, u Update) error {
 			if err != nil || h.svc.CompleteMiniAppGoogle(ctx, tgID, id) != nil {
 				h.send(ctx, chatID, "Ссылка подтверждения недействительна. Начните подключение заново через /app.")
 			} else {
-				h.send(ctx, chatID, "Google подключён. Откройте /settings и добавьте нужные календари кнопкой +.")
+				h.send(ctx, chatID, "Google подключён. Откройте /settings и выберите рабочий и семейный календари.")
 			}
 			return nil
 		}

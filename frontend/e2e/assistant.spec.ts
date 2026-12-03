@@ -31,7 +31,8 @@ test('fits mobile and desktop widths with long account data', async ({ page }) =
                 { id: 'one', name: 'Рабочий', primary: true, access_role: 'owner' },
                 { id: 'two', name: 'Семейный', primary: false, access_role: 'writer' },
               ],
-              selected: [],
+              work_calendar_id: '',
+              family_calendar_id: '',
             }
           : connected,
     }),
@@ -86,52 +87,39 @@ test('opens Google OAuth using the Telegram Mini App browser bridge', async ({ p
   expect(new URL(page.url()).pathname).toBe('/mini-app/assistant')
 })
 
-test('adds three calendars and persists selection after reload', async ({ page }) => {
+test('selects work and family calendars and persists both after reload', async ({ page }) => {
   const settings = {
     items: [
-      { id: 'health', name: 'Здоровье', description: 'Врачи', primary: true, access_role: 'owner' },
-      { id: 'sport', name: 'Спорт', description: 'Тренировки', primary: false, access_role: 'writer' },
-      { id: 'projects', name: 'Проекты', description: 'Клиенты', primary: false, access_role: 'owner' },
+      { id: 'one', name: 'Календарь 1', primary: true, access_role: 'owner' },
+      { id: 'two', name: 'Календарь 2', primary: false, access_role: 'writer' },
     ],
-    selected: [] as {
-      id: string
-      name: string
-      description: string
-      primary: boolean
-      access_role: string
-    }[],
+    work_calendar_id: '',
+    family_calendar_id: '',
   }
   await page.route('**/api/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname
     if (path.endsWith('/auth/refresh')) return route.fulfill({ json: token })
     if (path.endsWith('/assistant/status')) return route.fulfill({ json: connected })
     if (path.endsWith('/google/calendars')) {
-      if (route.request().method() === 'PUT') {
-        const ids = route.request().postDataJSON().calendar_ids as string[]
-        settings.selected = settings.items.filter((c) => ids.includes(c.id))
-      }
+      if (route.request().method() === 'PUT') Object.assign(settings, route.request().postDataJSON())
       return route.fulfill({ json: settings })
     }
     return route.abort()
   })
   await page.setViewportSize({ width: 375, height: 900 })
   await page.goto('/assistant')
-  for (const [i, id] of ['health', 'sport', 'projects'].entries()) {
-    await page.getByRole('button', { name: '+ Добавить календарь' }).click()
-    await page.getByRole('combobox', { name: `Календарь ${i + 1}`, exact: true }).selectOption(id)
-  }
+  await page.getByRole('combobox', { name: 'Рабочий календарь', exact: true }).selectOption('two')
+  await page.getByRole('combobox', { name: 'Семейный календарь', exact: true }).selectOption('two')
+  await expect(page.getByRole('button', { name: 'Сохранить календари' })).toBeDisabled()
+  await page.getByRole('combobox', { name: 'Семейный календарь', exact: true }).selectOption('one')
   await page.getByRole('button', { name: 'Сохранить календари' }).click()
   await expect(page.getByText('Календари сохранены').first()).toBeVisible()
   await page.reload()
-  for (const [i, id] of ['health', 'sport', 'projects'].entries())
-    await expect(page.getByRole('combobox', { name: `Календарь ${i + 1}`, exact: true })).toHaveValue(id)
+  await expect(page.getByRole('combobox', { name: 'Рабочий календарь', exact: true })).toHaveValue('two')
+  await expect(page.getByRole('combobox', { name: 'Семейный календарь', exact: true })).toHaveValue('one')
+  await expect(page.getByRole('button', { name: /Добавить календарь/ })).toHaveCount(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
-  await page.screenshot({ path: '/tmp/ponyatno-multiple-calendars.png', fullPage: true })
-  for (const i of [3, 2, 1])
-    await page.getByRole('button', { name: `Убрать календарь ${i}`, exact: true }).click()
-  await page.getByRole('button', { name: 'Сохранить календари' }).click()
-  await page.reload()
-  await expect(page.getByRole('combobox')).toHaveCount(0)
+  await page.screenshot({ path: '/tmp/ponyatno-restored-calendar-roles.png', fullPage: true })
 })
 
 test('refreshes Google connection when returning to the open Mini App', async ({ page }) => {
@@ -154,7 +142,8 @@ test('refreshes Google connection when returning to the open Mini App', async ({
             { id: 'one', name: 'Работа', primary: true, access_role: 'owner' },
             { id: 'two', name: 'Семья', primary: false, access_role: 'owner' },
           ],
-          selected: [],
+          work_calendar_id: '',
+          family_calendar_id: '',
         },
       })
     return route.abort()
@@ -166,7 +155,6 @@ test('refreshes Google connection when returning to the open Mini App', async ({
   await expect(page.getByText('Ваш ассистент')).toHaveCount(0)
   googleConnected = true
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
-  await expect(page.getByRole('button', { name: '+ Добавить календарь' })).toBeVisible()
-  await page.getByRole('button', { name: '+ Добавить календарь' }).click()
-  await expect(page.getByRole('combobox', { name: 'Календарь 1', exact: true })).toBeVisible()
+  await expect(page.getByRole('combobox', { name: 'Рабочий календарь', exact: true })).toBeVisible()
+  await expect(page.getByRole('combobox', { name: 'Семейный календарь', exact: true })).toBeVisible()
 })
