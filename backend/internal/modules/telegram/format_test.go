@@ -21,6 +21,9 @@ func TestFormatMessage(t *testing.T) {
 		{"html", "**<b>& текст</b>**", "<b>& текст</b>", []messageEntity{{"bold", 0, 14}}},
 		{"literal", "2 * 3; email_a@b.com; **незакрыто", "2 * 3; email_a@b.com; **незакрыто", nil},
 		{"escape", `\*\*буквально\*\*`, "**буквально**", nil},
+		{"quote", "Ответ\n> 📅 встреча", "Ответ\n📅 встреча", []messageEntity{{"blockquote", 6, 10}}},
+		{"quote code", "> `literal`", "literal", []messageEntity{{"blockquote", 0, 7}}},
+		{"quote not nested", "> > слова", "> слова", []messageEntity{{"blockquote", 0, 7}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -29,6 +32,15 @@ func TestFormatMessage(t *testing.T) {
 				t.Fatalf("got %q %+v; want %q %+v", text, entities, tt.want, tt.entities)
 			}
 		})
+	}
+}
+
+func TestLiteralMessageTextPreservesSpeechAndLinks(t *testing.T) {
+	for _, text := range []string{"> буквально", "📅 **встреча** `завтра`", `папка\файл`, "Открой https://example.com/a*b и **прочитай**"} {
+		formatted, entities := formatMessage(literalMessageText(text))
+		if formatted != text || len(entities) != 0 {
+			t.Fatalf("literal text changed: %q -> %q, entities=%+v", text, formatted, entities)
+		}
 	}
 }
 

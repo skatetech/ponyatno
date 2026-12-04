@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"boilerplate/internal/platform/config"
 	"boilerplate/internal/shared/apperr"
@@ -21,8 +22,7 @@ type Transcriber interface {
 	Transcribe(ctx context.Context, audio []byte, filename string) (string, error)
 }
 
-// STT is a config-gated speech-to-text client. RouterAI (OpenAI-compatible
-// /audio/transcriptions) is primary; Yandex SpeechKit is the fallback.
+// STT supports OpenAI-compatible transcription endpoints and Yandex SpeechKit.
 type STT struct {
 	provider     string
 	baseURL      string
@@ -52,21 +52,61 @@ func (s *STT) Transcribe(ctx context.Context, audio []byte, filename string) (st
 	if s.maxBytes > 0 && int64(len(audio)) > s.maxBytes {
 		return "", apperr.BadRequest("аудиосообщение слишком большое")
 	}
+	if len(audio) == 0 {
+		return "", apperr.BadRequest("аудиосообщение пустое")
+	}
 	ext := strings.ToLower(filepath.Ext(filename))
 	ogg := ext == ".ogg" || ext == ".oga" || ext == ".opus"
+	var text string
+	var err error
 	switch s.provider {
 	case "yandex":
 		if !ogg {
 			return "", apperr.BadRequest("Для Yandex SpeechKit отправьте голосовое сообщение Telegram или файл Ogg Opus.")
 		}
-		return s.yandex(ctx, audio)
-	default: // routerai
-		text, err := s.routerai(ctx, audio, filename)
-		if err != nil && s.yandexKey != "" && ogg {
-			return s.yandex(ctx, audio)
-		}
-		return text, err
+		text, err = s.yandex(ctx, audio)
+	case "routerai":
+		text, err = s.routerai(ctx, audio, filename)
+	default:
+		return "", apperr.Unavailable("stt_provider", "Неизвестный провайдер распознавания речи")
 	}
+	if err == nil {
+		text, err = validateTranscript(text)
+	}
+	if err != nil && s.provider != "yandex" && s.yandexKey != "" && ogg && ctx.Err() == nil {
+		text, err = s.yandex(ctx, audio)
+		if err == nil {
+			text, err = validateTranscript(text)
+		}
+	}
+	return text, err
+}
+
+// Reject obvious decoding loops rather than guessing what command was spoken.
+// This is an artifact check, not an estimate of recognition confidence.
+func validateTranscript(text string) (string, error) {
+	text = strings.Join(strings.Fields(text), " ")
+	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	bad := len(words) == 0
+	normalized := strings.Join(words, " ")
+	for _, phrase := range []string{"продолжение следует", "спасибо за просмотр", "субтитры сделал"} {
+		if strings.Count(normalized, phrase) >= 2 {
+			bad = true
+		}
+	}
+	for width := 2; width <= 6 && !bad; width++ {
+		for i := 0; i+3*width <= len(words); i++ {
+			a := strings.Join(words[i:i+width], " ")
+			if a == strings.Join(words[i+width:i+2*width], " ") && a == strings.Join(words[i+2*width:i+3*width], " ") {
+				bad = true
+				break
+			}
+		}
+	}
+	if bad {
+		return "", apperr.BadRequest("Не удалось надёжно распознать речь: пустой текст или повторяющиеся фрагменты. Запишите сообщение ещё раз или отправьте команду текстом. Действия не запускались.")
+	}
+	return text, nil
 }
 
 func (s *STT) routerai(ctx context.Context, audio []byte, filename string) (string, error) {
@@ -82,6 +122,9 @@ func (s *STT) routerai(ctx context.Context, audio []byte, filename string) (stri
 	_ = w.WriteField("model", s.model)
 	_ = w.WriteField("language", "ru")
 	_ = w.WriteField("response_format", "json")
+	if strings.Contains(strings.ToLower(s.model), "whisper") {
+		_ = w.WriteField("temperature", "0")
+	}
 	if err := w.Close(); err != nil {
 		return "", err
 	}

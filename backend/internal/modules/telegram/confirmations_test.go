@@ -44,6 +44,42 @@ func TestConfirmationButtonPayloadAndNativeKeyboard(t *testing.T) {
 	}
 }
 
+func TestLongQuotedTranscriptKeepsConfirmationButtons(t *testing.T) {
+	input := "Удалить событие?\n\nРаспознано:\n> " + strings.Repeat("📅 встреча ", 900)
+	var text strings.Builder
+	count, keyboards := 0, 0
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Text     string          `json:"text"`
+			Entities []messageEntity `json:"entities"`
+			Markup   map[string]any  `json:"reply_markup"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.Markup != nil {
+			keyboards++
+			if count != 0 {
+				t.Error("buttons moved away from action details")
+			}
+		}
+		count++
+		if textUnits(body.Text) > maxMessageLen {
+			t.Error("Telegram caption limit exceeded")
+		}
+		for _, entity := range body.Entities {
+			if entity.Offset < 0 || entity.Length <= 0 || entity.Offset+entity.Length > textUnits(body.Text) {
+				t.Errorf("invalid entity: %+v", entity)
+			}
+		}
+		text.WriteString(body.Text)
+		okResult(w, map[string]any{})
+	})
+	err := c.SendConfirmation(context.Background(), 100, assistant.CalendarConfirmation{ID: uuid.New(), ArgsHash: strings.Repeat("ab", 32), Text: input})
+	want, _ := formatMessage(input)
+	if err != nil || count < 2 || keyboards != 1 || text.String() != want {
+		t.Fatalf("err=%v messages=%d keyboards=%d", err, count, keyboards)
+	}
+}
+
 func TestCallbackUpdatesAreAcceptedIntoDeliveryQueue(t *testing.T) {
 	q := &updateQueue{}
 	d := &updateDelivery{queue: q}

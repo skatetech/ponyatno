@@ -78,7 +78,7 @@ func (s *Service) TodayText(ctx context.Context, link sqlcgen.TelegramLink) (str
 	if err != nil {
 		return "", err
 	}
-	return s.ListEventsText(ctx, p, "today", "both")
+	return s.listEventsText(ctx, p, "today", "both", false)
 }
 
 // MailText is the deterministic /mail fast-path (no LLM round-trip).

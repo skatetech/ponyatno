@@ -31,7 +31,7 @@ func RegisterTools(reg *tools.Registry, svc *Service) {
 			if err != nil {
 				return "", err
 			}
-			return formatItems(in.List, items), nil
+			return formatItems(in.List, items, true), nil
 		},
 	})
 	reg.MustRegister(tools.Tool{
@@ -220,14 +220,18 @@ func mark(done bool) string {
 	return "[ ]"
 }
 
-func formatItems(list string, items []ListItem) string {
+func formatItems(list string, items []ListItem, includeIDs bool) string {
 	if len(items) == 0 {
 		return fmt.Sprintf("Список «%s» пуст.", ListTitle(list))
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s:\n", ListTitle(list))
 	for _, it := range items {
-		fmt.Fprintf(&b, "%s %s (id %s)\n", mark(it.Done), it.Title, it.ID)
+		fmt.Fprintf(&b, "%s %s", mark(it.Done), it.Title)
+		if includeIDs {
+			fmt.Fprintf(&b, " (id %s)", it.ID)
+		}
+		b.WriteByte('\n')
 	}
 	return b.String()
 }

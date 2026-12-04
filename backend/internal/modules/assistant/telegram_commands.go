@@ -21,12 +21,12 @@ func (s *Service) TelegramScreen(ctx context.Context, link sqlcgen.TelegramLink,
 	}
 	switch kind {
 	case "events":
-		return s.ListEventsText(ctx, p, "today", "both")
+		return s.listEventsText(ctx, p, "today", "both", false)
 	case "mail":
 		return s.UnreadMailText(ctx, p, 10, "")
 	case ListTodo, ListShopping:
 		items, err := s.ListItems(ctx, p, kind, true)
-		return formatItems(kind, items), err
+		return formatItems(kind, items, false), err
 	case "alarms":
 		alarms, err := s.repo.ListAlarmsByOwner(ctx, p.UserID)
 		if err != nil {

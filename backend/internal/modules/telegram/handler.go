@@ -174,7 +174,20 @@ func (h *MessageHandler) voice(ctx context.Context, tgID, chatID int64, v *Voice
 		h.send(ctx, chatID, "Ошибка: "+apperr.From(err).Message)
 		return
 	}
-	answer.Text = "🎤 Распознано: «" + text + "»\n\n" + answer.Text
+	transcript := strings.Join(strings.Fields(text), " ")
+	// Speech is literal text: spoken markup must not style the transcript.
+	transcript = literalMessageText(transcript)
+	answer.Text = strings.TrimSpace(answer.Text)
+	footer := "Распознано:\n> " + transcript
+	if len(answer.Confirmations) > 0 {
+		last := len(answer.Confirmations) - 1
+		answer.Confirmations[last].Text = strings.TrimSpace(answer.Confirmations[last].Text) + "\n\n" + footer
+	} else {
+		if answer.Text != "" {
+			answer.Text += "\n\n"
+		}
+		answer.Text += footer
+	}
 	h.reply(ctx, chatID, answer)
 }
 

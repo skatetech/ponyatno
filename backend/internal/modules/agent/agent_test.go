@@ -409,6 +409,46 @@ func TestProviderErrorFailsWithCode(t *testing.T) {
 	}
 }
 
+func TestEmptyModelFinalIsNotCompleted(t *testing.T) {
+	for _, reason := range []string{"length", "stop"} {
+		t.Run(reason, func(t *testing.T) {
+			model := &scripted{reply: func(context.Context, int, ai.Request) (*ai.Response, error) {
+				return &ai.Response{Content: " \n ", FinishReason: reason, Usage: ai.Usage{InputTokens: 10, OutputTokens: 512}}, nil
+			}}
+			e := newEnv(t, envOpt{model: model})
+			resp := e.chat(e.alice, msg("Did it finish?"))
+			code := "ai_empty_response"
+			if reason == "length" {
+				code = "ai_output_limit"
+			}
+			if resp.Execution.Status != StatusFailed || resp.Execution.ErrorCode != code || resp.Message != nil {
+				t.Fatalf("false completion: %+v", resp)
+			}
+			if resp.Execution.OutputTokens != 512 || len(model.requests()) != 1 {
+				t.Fatal("usage lost or request replayed")
+			}
+		})
+	}
+}
+
+func TestForcedFinalNeverStoresAnEmptyAnswer(t *testing.T) {
+	for _, calls := range []bool{false, true} {
+		t.Run(fmt.Sprint(calls), func(t *testing.T) {
+			model := &scripted{reply: func(context.Context, int, ai.Request) (*ai.Response, error) {
+				if calls {
+					return callTool("echo", `{"text":"must not run"}`), nil
+				}
+				return &ai.Response{Content: " \n ", FinishReason: "length"}, nil
+			}}
+			e := newEnv(t, envOpt{model: model, cfg: func(c *Config) { c.Limits.MaxIterations = 1 }})
+			resp := e.chat(e.alice, msg("Stop at the configured limit"))
+			if resp.Execution.FinishReason != stopIterations || resp.Message == nil || !strings.Contains(resp.Message.Content, "Запрос остановлен") || e.calledTimes("echo") != 0 {
+				t.Fatalf("empty or unsafe forced final: %+v", resp)
+			}
+		})
+	}
+}
+
 func TestCancelRunningExecution(t *testing.T) {
 	started := make(chan struct{}, 1)
 	model := &scripted{reply: func(ctx context.Context, n int, _ ai.Request) (*ai.Response, error) {

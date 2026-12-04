@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"boilerplate/internal/modules/ai"
@@ -322,7 +323,6 @@ func (r *Runtime) step(ctx context.Context, st *runState) error {
 		return err
 	}
 	r.account(ctx, st, resp, "agent")
-
 	calls := resp.ToolCalls
 	providerData := resp.ProviderData
 	if stop != "" && len(calls) > 0 {
@@ -330,7 +330,17 @@ func (r *Runtime) step(ctx context.Context, st *runState) error {
 		// without a result and break the next request, so drop it.
 		calls, providerData = nil, nil
 	}
-	msg := Message{ConversationID: ex.ConversationID, ExecutionID: &ex.ID, Role: RoleAssistant, Content: resp.Content}
+	content := resp.Content
+	if len(calls) == 0 && strings.TrimSpace(content) == "" {
+		if stop != "" {
+			content = "Запрос остановлен: достигнут лимит шагов или инструментов. Итоговый ответ модели не получен."
+		} else if resp.FinishReason == "length" {
+			return apperr.Unavailable("ai_output_limit", "the model exhausted its output budget without an answer")
+		} else {
+			return apperr.Unavailable("ai_empty_response", "the model returned neither an answer nor a tool call")
+		}
+	}
+	msg := Message{ConversationID: ex.ConversationID, ExecutionID: &ex.ID, Role: RoleAssistant, Content: content}
 	for _, c := range calls {
 		args := c.Arguments
 		if len(args) == 0 {

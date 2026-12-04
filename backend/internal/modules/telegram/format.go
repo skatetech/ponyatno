@@ -14,14 +14,52 @@ type messageEntity struct {
 
 func textUnits(s string) int { return len(utf16.Encode([]rune(s))) }
 
+func literalMessageText(text string) string {
+	escape := strings.NewReplacer("\\", "\\\\", "*", "\\*", "`", "\\`", ">", "\\>")
+	var out strings.Builder
+	start := 0
+	// The formatter copies URLs literally, so escaping inside them would alter links.
+	for _, match := range messageURL.FindAllStringIndex(text, -1) {
+		out.WriteString(escape.Replace(text[start:match[0]]))
+		out.WriteString(text[match[0]:match[1]])
+		start = match[1]
+	}
+	out.WriteString(escape.Replace(text[start:]))
+	return out.String()
+}
+
 // Native entities avoid parse-mode errors on email subjects, URLs and HTML-like text.
-// Only balanced bold and code markers are interpreted; other text stays literal.
 func formatMessage(text string) (string, []messageEntity) {
+	return formatMessageText(text, true)
+}
+
+func formatMessageText(text string, allowQuotes bool) (string, []messageEntity) {
 	var out strings.Builder
 	var entities []messageEntity
 	units := 0
 	write := func(s string) { out.WriteString(s); units += textUnits(s) }
 	for len(text) > 0 {
+		if allowQuotes && (out.Len() == 0 || strings.HasSuffix(out.String(), "\n")) && strings.HasPrefix(text, "> ") {
+			end := strings.IndexByte(text, '\n')
+			if end < 0 {
+				end = len(text)
+			}
+			quoted, inner := formatMessageText(text[2:end], false)
+			start := units
+			write(quoted)
+			if units > start {
+				entities = append(entities, messageEntity{Type: "blockquote", Offset: start, Length: units - start})
+			}
+			for _, entity := range inner {
+				if entity.Type == "code" || entity.Type == "pre" {
+					continue
+				}
+				entity.Offset += start
+				entities = append(entities, entity)
+			}
+			text = text[end:]
+			continue
+		}
 		// Literal URLs may contain asterisks; formatting must not change their target.
 		if strings.HasPrefix(strings.ToLower(text[:min(len(text), 8)]), "https://") || strings.HasPrefix(strings.ToLower(text[:min(len(text), 7)]), "http://") {
 			if match := messageURL.FindStringIndex(text); match != nil && match[0] == 0 {
@@ -30,7 +68,7 @@ func formatMessage(text string) (string, []messageEntity) {
 				continue
 			}
 		}
-		if len(text) > 1 && text[0] == '\\' && strings.ContainsRune("\\*`", rune(text[1])) {
+		if len(text) > 1 && text[0] == '\\' && strings.ContainsRune("\\*`>", rune(text[1])) {
 			write(text[1:2])
 			text = text[2:]
 			continue

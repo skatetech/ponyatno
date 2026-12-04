@@ -336,6 +336,38 @@ func TestCalendarOverviewRequiresExplicitRoleAssignments(t *testing.T) {
 	}
 }
 
+func TestCalendarDisplayHidesIDsButToolsRetainThem(t *testing.T) {
+	svc, repo, p, _ := setupCalendarService(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "calendarList") {
+			_, _ = w.Write([]byte(`{"items":[{"id":"work-private","summary":"Работа","accessRole":"owner"},{"id":"family-private","summary":"Семья","accessRole":"owner"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"items":[{"id":"private-event-id","summary":"Встреча","start":{"dateTime":"2030-01-01T10:00:00+09:00"},"end":{"dateTime":"2030-01-01T11:00:00+09:00"}}]}`))
+	})
+	repo.account.WorkCalendarID = "work-private"
+	repo.account.FamilyCalendarID = "family-private"
+	visible, err := svc.listEventsText(context.Background(), p, "today", "work", false)
+	if err != nil || !strings.Contains(visible, "Встреча") || strings.Contains(visible, "private") {
+		t.Fatalf("technical IDs visible: %q %v", visible, err)
+	}
+	tool, err := svc.ListEventsText(context.Background(), p, "today", "work")
+	if err != nil || !strings.Contains(tool, "private-event-id") || !strings.Contains(tool, "work-private") {
+		t.Fatalf("tool lost IDs: %q %v", tool, err)
+	}
+}
+
+func TestShoppingDisplayHidesIDsButToolRetainsThem(t *testing.T) {
+	id := uuid.New()
+	items := []ListItem{{ID: id, Title: "Молоко", List: ListShopping}}
+	if text := formatItems(ListShopping, items, false); !strings.Contains(text, "Молоко") || strings.Contains(text, id.String()) {
+		t.Fatalf("display: %s", text)
+	}
+	if text := formatItems(ListShopping, items, true); !strings.Contains(text, id.String()) {
+		t.Fatalf("tool: %s", text)
+	}
+}
+
 func TestCalendarToolsKeepPendingIDApprovalsCompatible(t *testing.T) {
 	shared := tools.NewRegistry()
 	RegisterTools(shared, nil)

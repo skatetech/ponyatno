@@ -260,6 +260,10 @@ func (s *Service) listEvents(ctx context.Context, p *reqctx.Principal, rangeStr,
 
 // ListEventsText merges events from the selected calendars, sorted by time.
 func (s *Service) ListEventsText(ctx context.Context, p *reqctx.Principal, rangeStr, calStr string) (string, error) {
+	return s.listEventsText(ctx, p, rangeStr, calStr, true)
+}
+
+func (s *Service) listEventsText(ctx context.Context, p *reqctx.Principal, rangeStr, calStr string, includeIDs bool) (string, error) {
 	all, err := s.listEvents(ctx, p, rangeStr, calStr)
 	if err != nil {
 		return "", err
@@ -275,7 +279,7 @@ func (s *Service) ListEventsText(ctx context.Context, p *reqctx.Principal, range
 			when = e.Start.In(loc).Format("02.01") + " (весь день)"
 		}
 		fmt.Fprintf(&b, "%s [%s] %s\n", when, e.label, e.Summary)
-		if p.Can(PermWrite) {
+		if includeIDs && p.Can(PermWrite) {
 			fmt.Fprintf(&b, "  %s | %s\n", e.calendar, e.ID)
 		}
 	}
@@ -293,6 +297,10 @@ func parseEventTime(str string, loc *time.Location) (time.Time, error) {
 }
 
 func (s *Service) CreateEventText(ctx context.Context, p *reqctx.Principal, cal, title, startStr, endStr string) (string, error) {
+	return s.createEventText(ctx, p, cal, title, startStr, endStr, true)
+}
+
+func (s *Service) createEventText(ctx context.Context, p *reqctx.Principal, cal, title, startStr, endStr string, includeID bool) (string, error) {
 	access, acc, err := s.calendarAccountToken(ctx, p.UserID)
 	if err != nil {
 		return "", err
@@ -318,7 +326,11 @@ func (s *Service) CreateEventText(ctx context.Context, p *reqctx.Principal, cal,
 	}
 	s.audit.Record(ctx, audit.Event{Action: "assistant.calendar.create", ResourceType: "calendar_event", ResourceID: e.ID,
 		Metadata: map[string]any{"calendar": label}})
-	return fmt.Sprintf("Создано [%s]: %s, %s (id %s)", label, title, start.In(loc).Format("02.01 15:04"), e.ID), nil
+	result := fmt.Sprintf("Создано [%s]: %s, %s", label, title, start.In(loc).Format("02.01 15:04"))
+	if includeID {
+		result += fmt.Sprintf(" (id %s)", e.ID)
+	}
+	return result, nil
 }
 
 func (s *Service) RescheduleEventText(ctx context.Context, p *reqctx.Principal, cal, eventID, startStr, endStr string) (string, error) {
@@ -417,7 +429,7 @@ func (s *Service) TelegramCalendarAction(ctx context.Context, link sqlcgen.Teleg
 	if len(fields) == 4 {
 		end = fields[3]
 	}
-	return s.CreateEventText(ctx, p, fields[0], fields[1], fields[2], end)
+	return s.createEventText(ctx, p, fields[0], fields[1], fields[2], end, false)
 }
 
 func (s *Service) confirmTelegramGoogle(ctx context.Context, p *reqctx.Principal, confirmationID uuid.UUID) error {

@@ -21,6 +21,43 @@ type confirmationRepo struct {
 	link sqlcgen.TelegramLink
 }
 
+func TestEmptyAgentReplyDoesNotClaimConfirmation(t *testing.T) {
+	svc := NewService(nil, audit.NewMemory())
+	for _, status := range []string{agent.StatusRunning, agent.StatusCompleted, agent.StatusCancelled, agent.StatusTimeout} {
+		reply, err := svc.telegramReply(context.Background(), reqctx.NewPrincipal(uuid.New(), "", PermRead), agent.ChatResponse{Execution: agent.Execution{Status: status}})
+		if status == agent.StatusTimeout {
+			if !apperr.Is(err, "agent_timeout") || reply.Text != "" {
+				t.Fatalf("timeout not reported: %+v %v", reply, err)
+			}
+			continue
+		}
+		if err != nil || reply.Text == "" || strings.Contains(reply.Text, "Подтверждение принято") {
+			t.Fatalf("status %s: %+v %v", status, reply, err)
+		}
+	}
+}
+
+func TestTelegramExecutionKeepsProviderFailuresAndIgnoresPartialReply(t *testing.T) {
+	svc := NewService(nil, audit.NewMemory())
+	for _, code := range []string{"ai_output_limit", "ai_empty_response", "ai_rate_limited", "ai_daily_limit", "ai_timeout", "agent_timeout", "ai_unavailable", "ai_busy", "ai_auth_failed", "ai_provider_error", "ai_bad_request", "agent_budget_exceeded"} {
+		response := agent.ChatResponse{
+			Execution: agent.Execution{Status: agent.StatusFailed, ErrorCode: code, Error: "private upstream diagnostic"},
+			Message:   &agent.Message{Content: "Подтверждение принято. Действие ещё выполняется."},
+		}
+		reply, err := svc.telegramReply(context.Background(), reqctx.NewPrincipal(uuid.New(), "", PermRead), response)
+		if !apperr.Is(err, code) || reply.Text != "" {
+			t.Fatalf("%s: reply=%+v err=%v", code, reply, err)
+		}
+		failure := apperr.From(err)
+		if strings.Contains(failure.Message, "internal server error") || strings.Contains(failure.Message, "private") {
+			t.Fatalf("unsafe failure: %v", failure)
+		}
+		if code == "ai_rate_limited" && failure.RetryAfter == 0 {
+			t.Fatal("missing retry hint")
+		}
+	}
+}
+
 func (r *confirmationRepo) GetLink(context.Context, int64) (sqlcgen.TelegramLink, error) {
 	return r.link, nil
 }

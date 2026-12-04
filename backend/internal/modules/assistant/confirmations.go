@@ -54,13 +54,45 @@ func (s *Service) telegramReply(ctx context.Context, p *reqctx.Principal, resp a
 		}
 		return reply, nil
 	}
-	if resp.Message != nil && resp.Message.Content != "" {
+	if resp.Execution.ErrorCode != "" || resp.Execution.Error != "" || resp.Execution.Status == agent.StatusFailed || resp.Execution.Status == agent.StatusTimeout {
+		return TelegramReply{}, telegramExecutionError(resp.Execution)
+	}
+	if resp.Message != nil && strings.TrimSpace(resp.Message.Content) != "" {
 		return TelegramReply{Text: resp.Message.Content}, nil
 	}
-	if resp.Execution.Error != "" {
-		return TelegramReply{}, apperr.Internal(fmt.Errorf("agent: %s", resp.Execution.Error))
+	if !agent.IsTerminal(resp.Execution.Status) {
+		return TelegramReply{Text: "Запрос ещё выполняется."}, nil
 	}
-	return TelegramReply{Text: "Подтверждение принято. Действие ещё выполняется."}, nil
+	return TelegramReply{Text: "Модель не вернула текстовый ответ. Я не могу подтвердить результат действия."}, nil
+}
+
+// Persisted executions retain the error code but not the original typed error.
+// Reconstruct safe user messages instead of turning every provider failure into 500.
+func telegramExecutionError(ex agent.Execution) error {
+	switch ex.ErrorCode {
+	case "ai_rate_limited":
+		return apperr.Unavailable(ex.ErrorCode, "Сервис ИИ временно ограничил запросы. Попробуйте немного позже.").WithRetryAfter(10)
+	case "ai_daily_limit":
+		return apperr.New(429, ex.ErrorCode, "Достигнут дневной лимит ИИ в приложении.")
+	case "ai_busy", "ai_unavailable":
+		return apperr.Unavailable(ex.ErrorCode, "Сервис ИИ временно перегружен. Попробуйте немного позже.").WithRetryAfter(20)
+	case "ai_auth_failed", "ai_not_configured":
+		return apperr.Unavailable(ex.ErrorCode, "Сервис ИИ недоступен: требуется проверить подключение на сервере.")
+	case "ai_provider_error", "ai_bad_request":
+		return apperr.Unavailable(ex.ErrorCode, "Сервис ИИ не смог обработать запрос. Попробуйте немного позже.")
+	case "ai_timeout", "agent_timeout":
+		return apperr.Unavailable(ex.ErrorCode, "Сервис ИИ не успел ответить. Запрос завершён по таймауту.")
+	case "agent_budget_exceeded":
+		return apperr.Unavailable(ex.ErrorCode, "Запрос остановлен из-за ограничения ресурсов. Уточните или сократите его.")
+	case "ai_output_limit":
+		return apperr.Unavailable(ex.ErrorCode, "Модель исчерпала лимит ответа и не вернула результат. Действие не подтверждено.")
+	case "ai_empty_response":
+		return apperr.Unavailable(ex.ErrorCode, "Модель вернула пустой ответ. Я не могу подтвердить результат действия.")
+	}
+	if ex.Status == agent.StatusTimeout {
+		return apperr.Unavailable("agent_timeout", "Запрос завершён по таймауту.")
+	}
+	return apperr.Internal(fmt.Errorf("agent execution %s: %s", ex.ID, ex.ErrorCode))
 }
 
 func (s *Service) calendarConfirmationText(ctx context.Context, p *reqctx.Principal, a agent.Approval) string {

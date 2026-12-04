@@ -19,7 +19,7 @@ func TestSTTDisabled(t *testing.T) {
 }
 
 func TestSTTRouterAI(t *testing.T) {
-	var gotModel, gotLang, gotFile string
+	var gotModel, gotLang, gotFile, gotTemperature string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/audio/transcriptions") {
 			t.Errorf("bad path %s", r.URL.Path)
@@ -29,6 +29,7 @@ func TestSTTRouterAI(t *testing.T) {
 		}
 		gotModel = r.FormValue("model")
 		gotLang = r.FormValue("language")
+		gotTemperature = r.FormValue("temperature")
 		f, _, _ := r.FormFile("file")
 		if f != nil {
 			buf := make([]byte, 16)
@@ -43,8 +44,38 @@ func TestSTTRouterAI(t *testing.T) {
 	if err != nil || text != "привет мир" {
 		t.Fatalf("%q %v", text, err)
 	}
-	if gotModel != "openai/whisper-large-v3-turbo" || gotLang != "ru" || gotFile != "OGGDATA" {
+	if gotModel != "openai/whisper-large-v3-turbo" || gotLang != "ru" || gotFile != "OGGDATA" || gotTemperature != "0" {
 		t.Fatalf("multipart fields: model=%q lang=%q file=%q", gotModel, gotLang, gotFile)
+	}
+}
+
+func TestTranscriptRejectsEmptyAndDecodingLoops(t *testing.T) {
+	for _, text := range []string{"", "   ", "...", "Продолжение следует... Продолжение следует... Максим сказал: поставь будильник", "поставь будильник поставь будильник поставь будильник"} {
+		if got, err := validateTranscript(text); err == nil || got != "" {
+			t.Fatalf("unsafe transcript accepted: %q %v", got, err)
+		}
+	}
+	for _, text := range []string{"Запиши стоматолога завтра в 15:00 и напомни за 10 минут.", "Напомни посмотреть фильм Продолжение следует", "Да, да, я согласен"} {
+		if _, err := validateTranscript(text); err != nil {
+			t.Fatalf("valid transcript rejected: %q %v", text, err)
+		}
+	}
+}
+
+func TestSTTFallbackOnRepeatedTranscript(t *testing.T) {
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"text": "Продолжение следует. Продолжение следует."})
+	}))
+	defer primary.Close()
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"result": "Запиши врача завтра в 15 часов"})
+	}))
+	defer fallback.Close()
+	s := NewSTT(config.STTConfig{Provider: "routerai", BaseURL: primary.URL, YandexAPIKey: "key"})
+	s.yandexURL = fallback.URL
+	text, err := s.Transcribe(context.Background(), []byte("OGG"), "voice.ogg")
+	if err != nil || text != "Запиши врача завтра в 15 часов" {
+		t.Fatalf("%q %v", text, err)
 	}
 }
 

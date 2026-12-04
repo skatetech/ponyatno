@@ -46,11 +46,26 @@ func (c *Client) SendConfirmation(ctx context.Context, chatID int64, confirmatio
 	}
 	no, _ := calendarCallback(confirmation.ID, confirmation.ArgsHash, false)
 	text, entities := formatMessage(confirmation.Text)
-	payload := map[string]any{"chat_id": chatID, "text": text, "reply_markup": map[string]any{"inline_keyboard": [][]map[string]string{{{"text": "Подтвердить", "callback_data": yes}, {"text": "Отмена", "callback_data": no}}}}}
-	if len(entities) > 0 {
-		payload["entities"] = entities
+	if strings.TrimSpace(text) == "" {
+		return fmt.Errorf("empty confirmation text")
 	}
-	return c.call(ctx, "sendMessage", payload, nil)
+	offset := 0
+	for i, caption := range splitCaptions(text) {
+		length := textUnits(caption)
+		payload := map[string]any{"chat_id": chatID, "text": caption}
+		if i == 0 {
+			// The action details start the card; keep its buttons together with them.
+			payload["reply_markup"] = map[string]any{"inline_keyboard": [][]map[string]string{{{"text": "Подтвердить", "callback_data": yes}, {"text": "Отмена", "callback_data": no}}}}
+		}
+		if formatted := captionEntities(entities, offset, length); len(formatted) > 0 {
+			payload["entities"] = formatted
+		}
+		if err := c.call(ctx, "sendMessage", payload, nil); err != nil {
+			return err
+		}
+		offset += length
+	}
+	return nil
 }
 func (c *Client) AnswerCallback(ctx context.Context, id, text string) error {
 	return c.call(ctx, "answerCallbackQuery", map[string]any{"callback_query_id": id, "text": text}, nil)
